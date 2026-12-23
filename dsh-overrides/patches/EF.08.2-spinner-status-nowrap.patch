@@ -1,0 +1,75 @@
+# Goal:      dsh-overrides 97 — строка рабочего спиннера больше не переносится и не
+#            «прыгает» на каждом тике: корневой Box без flexWrap + overflow hidden,
+#            статус — отдельный Box-ряд с clip (НЕ Text: внутри есть Box-группа
+#            токенов, Text-обёртка даёт высоту 0), гейтинг таймера/токенов по
+#            фиксированным слотам (TIMER_SLOT=8, TOKENS_SLOT=26), а не по растущей
+#            ширине чисел.
+# Family:    EF.08
+# Status:    live
+# Files:     lib/types/components/Spinner/SpinnerAnimationRow.js
+# Marker:    DSH-SPINNER-STATUS-NOWRAP-V2
+# Evidence:  юзер: «прыгает вёрстка списка: Taking care of it · 12s · ↑ 94.6k ·
+#            ↓ 16 tokens» — при росте счётчиков соседние Text уходили на вторую
+#            строку (flexWrap: wrap), меняя высоту блока каждую секунду.
+#            Ревью: Text-обёртка вокруг Byline с Box-токенами рендерилась в 0 строк —
+#            исправлено на Box-ряд.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+--- a/lib/types/components/Spinner/SpinnerAnimationRow.js
++++ b/lib/types/components/Spinner/SpinnerAnimationRow.js
+
+--- a/lib/types/components/Spinner/SpinnerAnimationRow.js
++++ b/lib/types/components/Spinner/SpinnerAnimationRow.js
+@@ -17,6 +17,13 @@
+ const SEP_WIDTH = stringWidth(' · ');
+ const THINKING_BARE_WIDTH = stringWidth('thinking');
+ const SHOW_TOKENS_AFTER_MS = 30_000;
++// dsh-overrides EF.08.2: fixed width slots for the growing timer/token fields —
++// gating on the live text width made the fields appear/disappear every tick.
++// formatDuration joins its parts with spaces: "12m 34s" = 7 cells, "1h 2m 3s" = 8.
++const TIMER_SLOT = 8;
++// "↑ 999.9k · ↓ 999 tokens" = 23 cells + the 2-cell mode glyph = 25.
++const TOKENS_SLOT = 26;
++// DSH-SPINNER-STATUS-NOWRAP-V2 — single-line status; fixed slots keep the row stable.
+ // Thinking shimmer fallbacks (Claude Code's original grays) — used when the
+ // active palette has no parseable RGB pair (ANSI themes).
+ const THINKING_FALLBACK_INACTIVE = { r: 153, g: 153, b: 153 };
+@@ -95,7 +102,7 @@
+     const displayedResponseLength = tokenCounterRef.current;
+     const leaderTokens = Math.round(displayedResponseLength / 4);
+     const timerText = formatDuration(elapsedTimeMs);
+-    const timerWidth = stringWidth(timerText);
++    const timerWidth = TIMER_SLOT;
+     const tokenCount = formatNumber(leaderTokens);
+     const uploadTokens = uploadTokensRef.current;
+     // Real upload tokens (last request's input + cache) ride beside the
+@@ -103,7 +110,7 @@
+     const tokensLabel = uploadTokens > 0
+         ? `↑ ${formatNumber(uploadTokens)} · ↓ ${tokenCount} tokens`
+         : `↓ ${tokenCount} tokens`;
+-    const tokensWidth = stringWidth(tokensLabel);
++    const tokensWidth = TOKENS_SLOT;
+     // === Thinking text (may shrink to fit) ===
+     let thinkingText = thinkingStatus === 'thinking'
+         ? 'thinking'
+@@ -167,8 +174,17 @@
+             ]
+             : []),
+     ];
+-    const status = parts.length > 0 ? (thinkingOnly ? (_jsx(Byline, { children: parts })) : (_jsxs(_Fragment, { children: [_jsx(Text, { dimColor: true, children: "(" }), _jsx(Byline, { children: parts }), _jsx(Text, { dimColor: true, children: ")" })] }))) : null;
+-    return (_jsxs(Box, { ref: viewportRef, flexDirection: "row", flexWrap: "wrap", marginTop: 1, width: "100%", children: [_jsx(SpinnerGlyph, { frame: frame, messageColor: messageColor, stalledIntensity: stalledIntensity, reducedMotion: reducedMotion, time: time }), _jsx(GlimmerMessage, { message: message, mode: mode, messageColor: messageColor, glimmerIndex: glimmerIndex, flashOpacity: flashOpacity, shimmerColor: shimmerColor, stalledIntensity: stalledIntensity }), status] }));
++    // dsh-overrides EF.08.2: the status stays ONE row and clips instead of
++    // wrapping. It must not be a Text wrapper — `parts` contains a Box (the
++    // token group), and a Box nested in Text renders zero height.
++    const status = parts.length > 0
++        ? _jsxs(Box, { flexDirection: "row", flexShrink: 1, overflow: "hidden", children: [
++                thinkingOnly ? null : _jsx(Text, { dimColor: true, children: "(" }),
++                _jsx(Byline, { children: parts }),
++                thinkingOnly ? null : _jsx(Text, { dimColor: true, children: ")" }),
++            ] })
++        : null;
++    return (_jsxs(Box, { ref: viewportRef, flexDirection: "row", marginTop: 1, width: "100%", overflow: "hidden", children: [_jsx(SpinnerGlyph, { frame: frame, messageColor: messageColor, stalledIntensity: stalledIntensity, reducedMotion: reducedMotion, time: time }), _jsx(GlimmerMessage, { message: message, mode: mode, messageColor: messageColor, glimmerIndex: glimmerIndex, flashOpacity: flashOpacity, shimmerColor: shimmerColor, stalledIntensity: stalledIntensity }), status] }));
+ }
+ function SpinnerModeGlyph({ mode }) {
+     switch (mode) {

@@ -1,0 +1,290 @@
+# Goal:      DSH-SUBAGENT-ROW-FIXED-1: список субагентов над инпутом — высота
+#            списка = число живых субагентов, каждый субагент = РОВНО ОДНА
+#            фиксированная строка. Высота НЕ зависит от длины текста: label и
+#            meta обрезаются бюджетом ширины (whole-or-drop, хвост `…`), фон/
+#            заливка красятся ровно на N строк (никакого `count+1`, плита не
+#            рвётся). Убрано дублирование: один субагент = одно представление.
+#            Формат строки: `◐ <label> · <meta…>`.
+# Family:    TG.16
+# Status:    live
+# Files:     lib/types/components/Chat/subagentRow.js,
+#            lib/types/components/GoalTodoPanel.js,
+#            lib/types/components/Chat/subagentViewMode.js
+# Marker:    DSH-SUBAGENT-ROW-FIXED-1
+# Evidence:  node --test tests/subagent-row-fixed.test.mjs tests/goaltodo-subagent-strip.test.mjs
+#            → 0 fail (subagentRowHeight(count)===count; projectAgentRow всегда
+#            одна строка; strip height = count).
+# Upstream:  not-applicable
+# Added:     2026-11-03
+--- /dev/null
++++ b/lib/types/components/Chat/subagentRow.js
+@@ -0,0 +1,110 @@
++// dsh-overrides TG.16 — DSH-SUBAGENT-ROW-FIXED-1: pure projection of a live
++// subagent into EXACTLY one fixed row. No React, no channel — unit-testable
++// without a terminal.
++//
++// The user's rule for the subagent strip above the input:
++//
++//   * one subagent = one row; the row height NEVER depends on how much text
++//     the card carries — long labels/current-tasks are clipped by a width
++//     budget (whole-or-drop with a trailing `…`), the row stays 1 cell tall.
++//   * the strip background is painted on EXACTLY `count` rows (count = number
++//     of live subagents) — never `count + 1`: a spare row would tear the fill
++//     plate apart.
++//
++// The compact single-line format is `◐ <label> · <meta…>` with the label
++// clipped first and whole meta fields dropped right-to-left, mirroring the
++// transcript card's field order so the two never disagree.
++
++const GLYPH_LIVE = '◐';
++const GLYPH_STARTING = '○';
++const HEADER_SEP = ' · ';
++const HEADER_SEP_CELLS = 3;
++const LABEL_FLOOR = 6;
++
++/**
++ * One row per live subagent — the strip is exactly `count` rows tall.
++ *
++ * @param {number} count - Number of live subagents.
++ * @returns {number} Row count (>= 0).
++ */
++export function subagentRowHeight(count) {
++    return Math.max(Math.trunc(Number(count)) || 0, 0);
++}
++
++/**
++ * Project a subagent into a single fixed row.
++ *
++ * @param {{status?: string, label?: string, description?: string,
++ *   anchorTodo?: string, meta?: string[], current?: string}} agent - Agent
++ *   snapshot (meta already formatted by the caller).
++ * @param {number} width - Available width in cells.
++ * @returns {{glyph: string, label: string, meta: string[], text: string}}
++ *   The clipped row. `text` is the flattened single-line form.
++ */
++export function projectAgentRow(agent, width) {
++    const glyph = agent?.status === 'starting' ? GLYPH_STARTING : GLYPH_LIVE;
++    const rawLabel = agent?.label || agent?.description || agent?.anchorTodo || '';
++    // The glyph is rendered followed by ONE space, then the label; only the
++    // label and the meta fields share the remaining budget.
++    const budget = Math.max(1, (Number(width) || 0) - cellWidth(glyph) - 1);
++    const metas = (Array.isArray(agent?.meta) ? agent.meta : []).map(text => ({ text, cells: cellWidth(text) }));
++    const metaCells = (fields) => fields.reduce((sum, field) => sum + HEADER_SEP_CELLS + field.cells, 0);
++    let shownMeta = metas;
++    while (shownMeta.length > 0 && budget - metaCells(shownMeta) < Math.min(LABEL_FLOOR, cellWidth(rawLabel)))
++        shownMeta = shownMeta.slice(0, -1);
++    const labelAvail = Math.max(0, budget - metaCells(shownMeta));
++    const label = clipLine(rawLabel, labelAvail);
++    const text = `${glyph} ${[label, ...shownMeta.map(field => field.text)].join(HEADER_SEP)}`;
++    return { glyph, label, meta: shownMeta.map(field => field.text), text };
++}
++
++/**
++ * Clip a single line to a cell budget, whole-or-drop with a trailing `…`.
++ *
++ * @param {string} text - Source text.
++ * @param {number} maxWidth - Maximum rendered width (>= 1 for a clip).
++ * @returns {string} A string whose width is <= maxWidth.
++ */
++export function clipLine(text, maxWidth) {
++    const source = String(text ?? '');
++    if (maxWidth <= 1)
++        return maxWidth <= 0 ? '' : '…';
++    let cell = 0;
++    let index = 0;
++    while (index < source.length) {
++        const char = String.fromCodePoint(source.codePointAt(index));
++        const charCells = cellWidth(char);
++        if (cell + charCells > maxWidth - 1)
++            break;
++        cell += charCells;
++        index += char.length;
++    }
++    return index < source.length ? `${source.slice(0, index)}…` : source;
++}
++
++// Minimal East-Asian-width-aware cell count. Falls back to 1 per code point;
++// wide/combining ranges are rare in labels and are handled conservatively.
++function cellWidth(text) {
++    let width = 0;
++    for (const char of String(text ?? '')) {
++        const code = char.codePointAt(0);
++        if (code >= 0x1100 && (
++            code <= 0x115f // Hangul Jamo
++            || code === 0x2329 || code === 0x232a
++            || (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f)
++            || (code >= 0xac00 && code <= 0xd7a3)
++            || (code >= 0xf900 && code <= 0xfaff)
++            || (code >= 0xfe30 && code <= 0xfe6f)
++            || (code >= 0xff00 && code <= 0xff60)
++            || (code >= 0xffe0 && code <= 0xffe6)
++            || (code >= 0x1f300 && code <= 0x1faff)
++            || (code >= 0x20000 && code <= 0x3fffd)
++        ))
++            width += 2;
++        else if (code >= 0x0300 && code <= 0x036f)
++            width += 0; // combining marks
++        else
++            width += 1;
++    }
++    return width;
++}
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -11,6 +11,8 @@
+ // dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: cards mode reuses the transcript
+ // card's formatters (no second duration/token implementation to drift).
+ import { formatElapsed, formatKt } from './Chat/SubagentMessage.js';
++// dsh-overrides TG.16.1 — DSH-SUBAGENT-ROW-FIXED-1: pure one-row projection.
++import { projectAgentRow, subagentRowHeight } from './Chat/subagentRow.js';
+ import { modLabel } from '../utils/modifiers.js';
+ import { effectiveCombos } from '../utils/keymap.js';
+ const todoFoldMod = () => (effectiveCombos('todoFold')[0]?.raw ?? 'ctrl+m').replace(/m$/, '');
+@@ -308,52 +310,23 @@
+     return (_jsx(Text, { color: color, wrap: "truncate", children: [fill, track] }));
+ }
+ /**
+- * dsh-overrides 84: one compact two-line card for the panel's cards view —
+- * `◐ <label> · <done>/<total> · <duration> · <N>kt` plus the current
+- * sub-task (dim, single line). Same field order as the transcript card; the
+- * blank second line keeps the per-agent height at exactly 2 rows.
++ * dsh-overrides TG.16.1 — DSH-SUBAGENT-ROW-FIXED-1: one FIXED row per live
++ * subagent. The row height never depends on how much text the card carries —
++ * label and meta are clipped by the width budget (whole-or-drop with a
++ * trailing `…`) and the strip is painted on EXACTLY `count` rows (never
++ * `count + 1`), so the fill plate cannot tear. Single-line format mirrors the
++ * transcript card field order: `◐ <label> · <meta…>`.
+  */
+ function AgentCard({ card, width }) {
+-    const HEADER_SEP = ' · ';
+-    const HEADER_SEP_CELLS = 3;
+-    const LABEL_FLOOR = 6;
+-    // dsh-overrides TG.14.3: the header must be exactly one line. The label is
+-    // clipped first; whole meta fields drop right-to-left only when even the
+-    // label floor cannot fit. Each meta Text carries its own separator, so a
+-    // separator can never end a line on its own and wrap the next field.
+-    const clipLine = (text, maxWidth) => {
+-        if (maxWidth <= 1)
+-            return '';
+-        let cellWidth = 0;
+-        let index = 0;
+-        while (index < text.length) {
+-            const char = String.fromCodePoint(text.codePointAt(index));
+-            const charWidth = stringWidth(char);
+-            if (cellWidth + charWidth > maxWidth - 1)
+-                break;
+-            cellWidth += charWidth;
+-            index += char.length;
+-        }
+-        return index < text.length ? `${text.slice(0, index)}…` : text;
+-    };
+-    const budget = Math.max(1, (width ?? 80) - stringWidth(card.glyph) - 1);
+-    const metas = card.meta.map(text => ({ text, cells: stringWidth(text) }));
+-    const metaCells = (fields) => fields.reduce((sum, field) => sum + HEADER_SEP_CELLS + field.cells, 0);
+-    let shownMeta = metas;
+-    while (shownMeta.length > 0 && budget - metaCells(shownMeta) < Math.min(LABEL_FLOOR, stringWidth(card.label)))
+-        shownMeta = shownMeta.slice(0, -1);
+-    const labelAvail = Math.max(0, budget - metaCells(shownMeta));
+-    const shownLabel = stringWidth(card.label) <= labelAvail ? card.label : clipLine(card.label, labelAvail);
+-    return _jsxs(Box, { flexDirection: "column", children: [
+-            _jsxs(Box, { flexDirection: "row", children: [
+-                    _jsx(Text, { color: 'warning', children: card.glyph }, 'glyph'),
+-                    _jsx(Text, { children: ' ' }, 'gap'),
+-                    _jsx(Text, { bold: true, wrap: "truncate", children: shownLabel }, 'label'),
+-                    ...shownMeta.map((field, index) => _jsx(Text, { dimColor: true, wrap: "truncate", children: `${HEADER_SEP}${field.text}` }, `meta-${index}`)),
+-                ] }),
+-            card.current !== '' && _jsx(Text, { dimColor: true, wrap: "truncate", children: card.current }),
+-        ] });
++    const row = projectAgentRow({ status: card.status, label: card.label, meta: card.meta }, width);
++    return (_jsxs(Box, { flexDirection: "row", height: 1, flexShrink: 0, width: "100%", children: [
++            _jsx(Text, { color: 'warning', children: row.glyph }, 'glyph'),
++            _jsx(Text, { children: ' ' }, 'gap'),
++            _jsx(Text, { bold: true, wrap: "truncate", children: row.label }, 'label'),
++            ...row.meta.map((field, index) => _jsx(Text, { dimColor: true, wrap: "truncate", children: ` · ${field}` }, `meta-${index}`)),
++        ] }));
+ }
++
+ export function GoalTodoPanel({ channel, collapsed = false, onToggle, viewMode = 'todos', }) {
+     const goal = channel.goal;
+     const allTodos = channel.todos ?? [];
+@@ -520,6 +493,7 @@
+                 meta.push(kt);
+             return {
+                 key: agent.agentId ?? `agent-${index}`,
++                status: agent.status,
+                 glyph: agent.status === 'starting' ? '○' : '◐',
+                 label: agent.label || agent.description || agent.anchorTodo || '',
+                 meta,
+@@ -639,7 +613,7 @@
+     const rows = walkTree(combined, [], { mainCount: 0, merged: mergedRunning }, []);
+     return (_jsxs(Box, { flexDirection: "column", paddingLeft: 2, paddingRight: 2, children: [goal !== undefined && (_jsxs(Box, { flexDirection: "column", marginBottom: showTodoSection ? 1 : 0, children: [_jsxs(Box, { flexDirection: "row", width: "100%", children: [_jsx(Text, { color: "suggestion", children: "�� " }), _jsx(Box, { flexGrow: 1, flexShrink: 1, children: effectEnabled('headerTextGradient')
+                         ? _jsx(Text, { bold: true, wrap: "truncate", children: gradientText(String(goal.objective), now, gtpParseRGB(getTheme(glThemeName).suggestion) ?? { r: 133, g: 150, b: 190 }, gtpParseRGB(getTheme(glThemeName).claudeShimmer) ?? { r: 171, g: 194, b: 236 }, 2400) })
+-                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), _jsxs(Text, { dimColor: true, children: ["✓ "] }), _jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime }), (subagentRowsOn || cardsMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " agents ", liveAgents.length] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · jobs ", liveJobs.length] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4) }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
++                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), _jsxs(Text, { dimColor: true, children: ["✓ "] }), _jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime }), (subagentRowsOn || cardsMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " agents ", liveAgents.length] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · jobs ", liveJobs.length] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", height: subagentRowHeight(agentCards.length), flexShrink: 0, children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4) }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
+                 // dsh-overrides 14: one flat row list from the tree walk.
+                 // Main rows keep the patch-13 look (dim branches, ● ○ ✓);
+                 // subagent rows are mist-rose with ◐ (works) / ○ (waits for
+--- a/lib/types/components/Chat/subagentViewMode.js
++++ b/lib/types/components/Chat/subagentViewMode.js
+@@ -75,3 +75,61 @@
+         return { todoCollapsed: false, subagentRows: false };
+     return { todoCollapsed: false, subagentRows: true };
+ }
++
++/**
++ * Human label per view, for the /settings picker and the hub example.
++ * Kept here (not in i18n) so the pure module stays free of i18n state and the
++ * hub preview, the picker and the cycle share ONE source of truth.
++ */
++export const VIEW_MODE_LABELS = Object.freeze({
++    todos: 'Todos',
++    cards: 'Cards',
++    fold: 'Fold',
++});
++
++/**
++ * Resolve the view from the /settings-preferred `subagentView`, falling back
++ * to the runtime flags when the setting is absent. The hub picker writes
++ * `subagentView`; the ctrl+q cycle writes `todoCollapsed`/`subagentRows`. When
++ * both exist the setting wins for the unfolded pair, `fold` still wins overall.
++ *
++ * @param {{subagentView?: string, subagentRows?: boolean}} statusBar - Settings.
++ * @param {boolean} todoCollapsed - Chat's fold state.
++ * @returns {'todos'|'cards'|'fold'} The resolved view.
++ */
++export function viewModeFromSettings(statusBar, todoCollapsed) {
++    if (todoCollapsed === true)
++        return 'fold';
++    const preferred = statusBar?.subagentView;
++    if (preferred === 'cards' || preferred === 'todos')
++        return preferred;
++    return statusBar?.subagentRows === false ? 'cards' : 'todos';
++}
++
++/**
++ * Preview example lines per view — the /settings demonstrations. Each entry is
++ * a short fixed sample the hub renders under the picker row so the user sees
++ * what each mode looks like before choosing it. Static strings only: the
++ * example never depends on live channel state, so it cannot flicker.
++ *
++ * @returns {Record<'todos'|'cards'|'fold', string[]>} Example lines.
++ */
++export function viewModeExamples() {
++    return {
++        todos: [
++            '✓ draft plan',
++            '◐ agent · write tests',
++            '◐ agent · run suite',
++            '☐ ship',
++        ],
++        cards: [
++            '◐ explorer · 2/3 · 4s · 3kt',
++            '  grep Chat.js',
++            '◐ builder · 1/4 · 7s · 6kt',
++            '  edit GoalTodoPanel.js',
++        ],
++        fold: [
++            '▸ ✓ 3 · ◐ agents 2 (ctrl+q)',
++        ],
++    };
++}

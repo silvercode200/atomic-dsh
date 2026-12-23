@@ -1,0 +1,142 @@
+# Goal:      Tool-output cards render every body row inside a single width
+#            budget: contentWidth = columns - gutter - padLeft - padRight
+#            (gutter 3, pads 0), measured in display cells via stringWidth.
+#            Body lines are clipped with … BEFORE layout, the body Box gets an
+#            explicit width, and the header args are bounded too — no rendered
+#            line can exceed the terminal, which was auto-wrapping the tail
+#            into the next row (▲/— residue, "via lis"/"ected." fragments at
+#            both edges, ragged background plates, fake blank gaps between
+#            output lines).
+# Family:    MS.04
+# Status:    live
+# Files:     lib/types/components/messages/AssistantToolUseMessage.js
+# Marker:    DSH-TOOL-OUTPUT-WIDTH
+# Evidence:  полосы по краям при 66 колонках, рваные плашки; headless probe
+#            at 66 cols: body rows max 56 cells, over-width lines 0.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+
+--- a/lib/types/components/messages/AssistantToolUseMessage.js
++++ b/lib/types/components/messages/AssistantToolUseMessage.js
+@@ -9,6 +9,8 @@
+ // dsh-overrides 41: measurable-tool progress (curl/wget/tqdm).
+ import { parseToolProgress, toolProgressCells } from '../../toolProgress.js';
+ import { stringWidth } from '../../ink/stringWidth.js';
++// DSH-TOOL-OUTPUT-WIDTH: display-cell slicing (CJK/emoji safe) for the body budget.
++import { truncateToWidth } from '../../ink/truncateToWidth.js';
+ import { useAnimationFrame } from '../../ink/hooks/use-animation-frame.js';
+ import { ToolUseLoader } from '../ToolUseLoader.js';
+ import { SplitDiffView } from '../SplitDiffView.js';
+@@ -77,6 +79,31 @@
+ const SPLIT_DIFF_MIN_COLS = 110;
+ const GUTTER_FIRST = ' ⎿ ';
+ const GUTTER_REST = '   ';
++// DSH-TOOL-OUTPUT-WIDTH: card width budget. The body gutter owns the first
++// three cells of every body row; the card itself has no horizontal padding
++// today (kept as explicit terms so the formula stays correct if padding is
++// ever added). A line longer than the remaining budget is what the terminal
++// auto-wraps, which is exactly the "stripes at both edges / ragged plate"
++// class of artifacts (inline panes at 66-67 columns).
++const CARD_GUTTER_WIDTH = 3;
++const CARD_PAD_LEFT = 0;
++const CARD_PAD_RIGHT = 0;
++/** Text-cell budget for a tool-card body row at the current terminal width. */
++function toolCardContentWidth(columns) {
++    return Math.max(1, columns - CARD_GUTTER_WIDTH - CARD_PAD_LEFT - CARD_PAD_RIGHT);
++}
++/** Clip one plain output line to `maxWidth` display cells. Measures with
++ *  stringWidth (not .length — CJK/emoji are 2 cells) and reserves one cell
++ *  for the ellipsis, so the rendered row never exceeds the budget. */
++function clipLineToWidth(text, maxWidth) {
++    if (maxWidth <= 0 || text === '')
++        return text;
++    if (stringWidth(text) <= maxWidth)
++        return text;
++    if (maxWidth === 1)
++        return '…';
++    return `${truncateToWidth(text, maxWidth - 1)}…`;
++}
+ const add = (text) => ({ text, tone: 'add' });
+ const del = (text) => ({ text, tone: 'del' });
+ const dim = (text) => ({ text, tone: 'dim' });
+@@ -231,7 +258,7 @@
+     const first = title.slice(0, title.charCodeAt(firstEnd - 1) === 13 ? firstEnd - 1 : firstEnd);
+     return { first, hidden };
+ }
+-function HeaderTitle({ name, title, isTerminal, folded, displayArgs, argsLanguage, nameColor, filePath, onOpenFile, titleColor, }) {
++function HeaderTitle({ name, title, isTerminal, folded, displayArgs, shownArgs, argsLanguage, nameColor, filePath, onOpenFile, titleColor, }) {
+     // Hover tooltip: the header line truncates long paths/commands, so the
+     // full string (or the unfolded terminal script) pops up after a dwell.
+     // Empty content is a no-op inside the hook.
+@@ -243,7 +270,7 @@
+         return title.trim();
+     });
+     if (title === undefined) {
+-        return (_jsxs(_Fragment, { children: [_jsx(Box, { flexShrink: 0, children: _jsx(Text, { bold: true, color: nameColor, wrap: "truncate-end", children: name }) }), displayArgs !== '' && (_jsxs(Box, { flexWrap: "nowrap", ...headerTooltip, children: [_jsx(Text, { children: "(" }), _jsx(SyntaxText, { text: clipHeaderArgs(displayArgs), sourceText: displayArgs, language: argsLanguage }), _jsx(Text, { children: ")" })] }))] }));
++        return (_jsxs(_Fragment, { children: [_jsx(Box, { flexShrink: 0, children: _jsx(Text, { bold: true, color: nameColor, wrap: "truncate-end", children: name }) }), displayArgs !== '' && (_jsxs(Box, { flexWrap: "nowrap", ...headerTooltip, children: [_jsx(Text, { children: "(" }), _jsx(SyntaxText, { text: shownArgs, sourceText: displayArgs, language: argsLanguage }), _jsx(Text, { children: ")" })] }))] }));
+     }
+     if (isTerminal) {
+         return (_jsxs(_Fragment, { children: [_jsx(Box, { flexShrink: 0, children: _jsx(Text, { bold: true, color: nameColor, wrap: "truncate-end", children: name }) }), _jsx(Box, { flexWrap: "nowrap", ...headerTooltip, children: folded === undefined ? (_jsxs(Text, { color: titleColor, children: ["(", title, ")"] })) : (_jsxs(_Fragment, { children: [_jsxs(Text, { color: titleColor, children: ["(", folded.first, ")"] }), _jsx(Text, { dimColor: true, children: ` … +${folded.hidden} lines (ctrl+o to expand)` })] })) })] }));
+@@ -346,12 +373,20 @@
+     // source line per terminal row (truncate) keeps the panes row-aligned,
+     // which the flat add/del line model cannot express.
+     const { columns } = useTerminalSize();
++    // DSH-TOOL-OUTPUT-WIDTH: one budget for every body row, so the card is a
++    // single rectangle of constant width and no rendered row can exceed the
++    // terminal (overflow = terminal auto-wrap = stripes / ragged plates).
++    const contentWidth = toolCardContentWidth(columns);
++    // Header args budget: loader (2 cells) + name + parens + elapsed clock +
++    // the hover disclosure own the rest of the header line.
++    const headerArgsBudget = Math.max(8, columns - stringWidth(name) - stringWidth(elapsedText) - 10);
++    const shownArgs = clipLineToWidth(clipHeaderArgs(displayArgs), headerArgsBudget);
+     const useSplitDiff = !isError && view?.card === 'diff' &&
+         (diffLayout === 'split' || (diffLayout !== 'unified' && columns >= SPLIT_DIFF_MIN_COLS));
+     let body = [];
+     if (isError) {
+         if (tool.errorText)
+-            body = [{ text: tool.errorText, tone: 'error' }];
++            body = tool.errorText.split('\n').map(text => ({ text, tone: 'error' }));
+     }
+     else if (!useSplitDiff) {
+         if (view !== undefined)
+@@ -368,8 +403,15 @@
+     const argsLanguage = jsonArgsLanguage(displayArgs);
+     // The footnote rides OUTSIDE the cap: it is a pointer, not content, and a
+     // long error body must not be the reason it disappears.
+-    const lines = capLines(body, cap, verbose);
+-    const rendered = footnote === undefined ? lines : [...lines, { text: footnote, tone: 'hint' }];
++    // DSH-TOOL-OUTPUT-WIDTH: clip every body line to the card budget BEFORE
++    // layout. The source strings stay intact for bodySource / syntax
++    // highlighting; only the displayed tail is elided.
++    const lines = capLines(body, cap, verbose).map(line => line.text === '' || line.text === undefined
++        ? line
++        : { ...line, text: clipLineToWidth(line.text, contentWidth) });
++    const rendered = footnote === undefined
++        ? lines
++        : [...lines, { text: clipLineToWidth(footnote, contentWidth), tone: 'hint' }];
+     // Smooth reveal (line-unit, pending CALL body only): model-authored prose
+     // (diff hunks, write content) flows in at ~30fps; the settled RESULT view,
+     // error bodies, verbose/expanded cards, and replayed (non-fresh) cards all
+@@ -403,10 +445,10 @@
+     const [hovered, setHovered] = React.useState(false);
+     const interactive = onClick !== undefined;
+     const hoverTint = interactive && hovered && !isSelected;
+-    return (_jsx(Box, { ref: viewportRef, flexDirection: "row", justifyContent: "space-between", marginTop: addMargin ? 1 : 0, width: "100%", onClick: onClick, 
++    return (_jsx(Box, { ref: viewportRef, flexDirection: "row", justifyContent: "space-between", marginTop: addMargin ? 1 : 0, width: "100%", maxWidth: columns, onClick: onClick,
+         // Only selection paints a highlight; the configured treatment applies
+         // to an ordinary card. Diff line tints stay - they are content, not chrome.
+-        backgroundColor: isSelected ? 'messageActionsBackground' : hoverTint ? 'toolCardBackground' : ordinaryBackground, onMouseEnter: interactive ? () => setHovered(true) : undefined, onMouseLeave: interactive ? () => setHovered(false) : undefined, children: _jsxs(Box, { flexDirection: "column", flexGrow: 1, children: [_jsxs(Box, { flexDirection: "row", flexWrap: "nowrap", minWidth: minWidth, children: [_jsx(ToolUseLoader, { shouldAnimate: isRunning, isUnresolved: isRunning, isError: isError, toolName: tool.name }), _jsx(HeaderTitle, { name: name, title: headerTitle, isTerminal: headerIsTerminal, folded: foldedHeader, displayArgs: displayArgs, argsLanguage: argsLanguage, nameColor: toolNameColor(tool.name), filePath: filePath, onOpenFile: onOpenFile, titleColor: terminalTitleColor }), !isRunning && (_jsx(Box, { flexWrap: "nowrap", children: _jsx(Text, { dimColor: !hovered, children: elapsedText }) })), hovered && (_jsx(Box, { flexShrink: 0, children: _jsx(Text, { dimColor: true, children: isExpanded ? '▴' : '▾' }) }))] }), toolProgress !== undefined ? (_jsxs(Box, { paddingLeft: 1, flexDirection: "row", children: [
++        backgroundColor: isSelected ? 'messageActionsBackground' : hoverTint ? 'toolCardBackground' : ordinaryBackground, onMouseEnter: interactive ? () => setHovered(true) : undefined, onMouseLeave: interactive ? () => setHovered(false) : undefined, children: _jsxs(Box, { flexDirection: "column", flexGrow: 1, children: [_jsxs(Box, { flexDirection: "row", flexWrap: "nowrap", minWidth: minWidth, children: [_jsx(ToolUseLoader, { shouldAnimate: isRunning, isUnresolved: isRunning, isError: isError, toolName: tool.name }), _jsx(Box, { flexShrink: 1, minWidth: 0, children: _jsx(HeaderTitle, { name: name, title: headerTitle, isTerminal: headerIsTerminal, folded: foldedHeader, displayArgs: displayArgs, shownArgs: shownArgs, argsLanguage: argsLanguage, nameColor: toolNameColor(tool.name), filePath: filePath, onOpenFile: onOpenFile, titleColor: terminalTitleColor }) }), !isRunning && (_jsx(Box, { flexWrap: "nowrap", children: _jsx(Text, { dimColor: !hovered, children: elapsedText }) })), hovered && (_jsx(Box, { flexShrink: 0, children: _jsx(Text, { dimColor: true, children: isExpanded ? '▴' : '▾' }) }))] }), toolProgress !== undefined ? (_jsxs(Box, { paddingLeft: 1, flexDirection: "row", children: [
+                         _jsx(Text, { color: "claude", children: "⤓ " }),
+                         _jsx(Text, { color: toolProgress.percent !== undefined && toolProgress.percent >= 100 ? 'success' : 'claude', children: toolProgressCells(toolProgress, 8).fill }),
+                         _jsx(Text, { dimColor: true, children: [toolProgressCells(toolProgress, 8).track, toolProgress.percent !== undefined ? ` ${toolProgress.percent}%` : '', toolProgress.speed !== undefined ? ` · ${toolProgress.speed}` : '', ` · ${toolProgress.kind} (итог)`] })
+@@ -417,7 +459,7 @@
+                                         ? 'diffRemovedWord'
+                                         : line.tone === 'path'
+                                             ? 'ide'
+-                                            : undefined, dimColor: line.tone !== 'add' && line.tone !== 'del' && line.tone !== 'path', children: index === 0 ? GUTTER_FIRST : GUTTER_REST }) }), _jsx(Box, { flexGrow: 1, children: line.tone === 'path' && onOpenFile !== undefined ? (_jsx(Box, { onClick: (event) => {
++                                            : undefined, dimColor: line.tone !== 'add' && line.tone !== 'del' && line.tone !== 'path', children: index === 0 ? GUTTER_FIRST : GUTTER_REST }) }), _jsx(Box, { width: contentWidth, maxWidth: "100%", flexShrink: 1, children: line.tone === 'path' && onOpenFile !== undefined ? (_jsx(Box, { onClick: (event) => {
+                                     // Stop propagation so the row's fold toggle does not
+                                     // fire when clicking the path.
+                                     event.stopImmediatePropagation();

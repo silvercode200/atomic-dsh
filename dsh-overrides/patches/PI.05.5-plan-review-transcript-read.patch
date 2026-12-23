@@ -1,0 +1,275 @@
+# Goal:      PI.05.5 — план plan-review ЧИТАЕТСЯ из ленты: PageUp/PageDown
+#            листают транскрипт, где PI.05.4 напечатал план целиком; панель
+#            снизу — только вопрос+опции (compact), Ctrl+O — ручной вид тела.
+#            Владелец (2026-11-02): «по прежнему не читается план из режима
+#            планирования», «скролл заблочен бывает и не листается».
+#            RED (rev1-стек, 71x23, реальный Chat): над панелью 3 строки ленты,
+#            PgUp/PgDn до транскрипта не доходят — Chat отдаёт клавиши модалке,
+#            PlanReviewPanel листает свой дубль тела (PI.05.3 авто-раскрытие).
+#            Ревью rev1 (MAJOR): Ctrl+O-вид остался без клавиатурной прокрутки
+#            (inline не получает wheel) → rev2 вводит seam Chat↔Panel.
+# Family:    PI.05
+# Status:    live
+# Files:     lib/types/screens/Chat.js,
+#            lib/types/components/questions/PlanReviewPanel.js,
+#            lib/types/components/questions/AskUserQuestionPanel.js
+# Marker:    DSH-PLAN-REVIEW-TRANSCRIPT-READ
+# Evidence:  node --test tests/plan-review-transcript-read.test.mjs → 0 fail
+#            (RED до патча: floor 3<6, PgUp/PgDn не листают ленту; RED rev1:
+#            Ctrl+O-тело не листается); node --test tests/plan-review-readable-body
+#            .test.mjs, tests/plan-review-transcript.test.mjs → 0 fail;
+#            bash scripts/patch-stack-lint.sh → FAIL:0
+# Upstream:  not-applicable
+# Added:     2026-12-22
+#
+# Что меняется (rev2):
+# 1) Chat.js (marker_file): пока висит plan-review ask, PgUp/PgDn диспетчеризует
+#    Chat (его слушатель раньше панельного) — панель публикует через seam
+#    `planReviewViewRef.current` флаг expanded и pager тела; expanded → листается
+#    ТЕЛО панели, compact → ТРАНСКРИПТ (scrollTo, полуэкран; scrollBy-дренаж
+#    требует кадров анимации). Seam также несёт scrollTranscript для колеса.
+# 2) PlanReviewPanel.js: PgUp/PgDn-ветка снята (Chat владеет клавишами); тело
+#    рендерится только в ручном Ctrl+O-виде, автораскрытие PI.05.3 удалено
+#    (MIN_BODY_READABLE/planNeedsFullView); колесо в expanded листает тело, в
+#    compact уходит в ленту через seam (раньше — no-op перехват).
+# 3) AskUserQuestionPanel.js: прокидывает planView в PlanReviewPanel.
+#
+# База: левая сторона = upstream 0.10.0-beta.4 + PATCH-SERIES ДО PI.05.5
+# (последний EF.09.2 — моих файлов не касается; PI.05.4 уже напечатал план в
+# ленту). Якоря диффа: Chat.js @@ -2654 (helpOpen-гейт), PlanReviewPanel.js
+# @@ -66 (бюджет тела), @@ -194 (клавиши), @@ -310 (рендер тела),
+# AskUserQuestionPanel.js @@ -33 (маршрут plan-review).
+
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -300,6 +300,15 @@
+     const [expanded, setExpanded] = React.useState(false);
+     const [helpOpen, setHelpOpen] = React.useState(false);
+     const [handle, setHandle] = React.useState(null);
++    // DSH-PLAN-REVIEW-TRANSCRIPT-READ (PI.05.5): the scroll seam with
++    // PlanReviewPanel. The panel publishes whether its Ctrl+O body owns the
++    // frame (`expanded`) and registers a pager for that body (`page`); Chat
++    // publishes a transcript scroller (`scrollTranscript`) that the panel's
++    // wheel branch calls in the compact strip. PgUp/PgDn are dispatched HERE
++    // (Chat's listener runs before the panel's, so a panel-side handler would
++    // lose the race) — they page the body when it owns the frame, else the
++    // transcript.
++    const planReviewViewRef = React.useRef({ expanded: false, page: null, scrollTranscript: null });
+     /**
+      * Conversation timeline snapshot (reported by MessageList): one entry
+      * per user turn plus the viewport-derived navigation targets. The
+@@ -454,6 +463,11 @@
+     const [effortOptions, setEffortOptions] = React.useState([]);
+     const [themeName, setTheme, previewTheme, revertTheme] = useTheme();
+     const { rows: terminalRows } = useTerminalSize();
++    planReviewViewRef.current.scrollTranscript = (delta) => {
++        const h = handle;
++        if (h !== null)
++            h.scrollTo(h.getScrollTop() + delta);
++    };
+     /**
+      * dsh-overrides 11: inline bottom-anchor (bug B). In inline
+      * (non-fullscreen) mode the ink root has no fixed height, so flexGrow
+@@ -2654,6 +2668,33 @@
+         // PromptInput then owns Esc, navigation, Tab guards, and ordinary typing.
+         if (helpOpen)
+             return;
++        // DSH-PLAN-REVIEW-TRANSCRIPT-READ (PI.05.5): while a plan-review ask is
++        // pending, PageUp/PageDown page the TRANSCRIPT — PI.05.4 printed the
++        // plan there in full, and the panel below is a decision strip. When the
++        // panel's Ctrl+O body owns the frame (inline: the transcript is not
++        // visible, wheel events never arrive) the same keys page that body
++        // through the published pager. Without this branch the modal guard
++        // below swallows the keys and the plan cannot be read (owner
++        // 2026-11-02: "план не читается", "скролл заблочен"). scrollTo jumps a
++        // page per press (scrollBy's pendingScrollDelta needs animation
++        // frames); the handle's scrollMutated notify re-windows MessageList on
++        // the new scrollTop. The panel keeps arrows/Enter/Esc, digits, typing.
++        if ((key.pageUp || key.pageDown) && overlay.kind === 'none'
++            && questionSnapshot?.question?.intent?.kind === 'plan-review') {
++            const view = planReviewViewRef.current;
++            if (view.expanded && typeof view.page === 'function') {
++                view.page(key.pageUp ? -1 : 1);
++            }
++            else {
++                const h = handle;
++                if (h) {
++                    const page = Math.max(3, Math.floor(terminalRows / 2) - 1);
++                    h.scrollTo(h.getScrollTop() + (key.pageUp ? -page : page));
++                }
++            }
++            event.stopImmediatePropagation();
++            return;
++        }
+         // The questionnaire / approval panel / managed plugin dialog owns the
+         // keyboard while one is pending (the panel's own useInput handles
+         // ↑/↓/Space/Tab/Enter/Esc; the prompt input is unmounted, so nothing
+@@ -3517,7 +3558,7 @@
+     // The panel elements are shared with the prompt-slot chain below so the
+     // two mount sites cannot drift.
+     const approvalPanelNode = approvalSnapshot !== null ? (_jsx(ApprovalPanel, { approval: approvalSnapshot, background: approvalSnapshot.agentId !== channel.agentId, onDecide: outcome => approvals.decide(outcome) }, approvalSnapshot.key)) : null;
+-    const questionPanelNode = questionSnapshot !== null ? (_jsx(AskUserQuestionPanel, { question: questionSnapshot.question, position: questionSnapshot.position, total: questionSnapshot.total, answered: questionSnapshot.answered, initialDraft: questionSnapshot.draft, onAnswer: selection => questionStore.answerCurrent(selection), onCancel: () => questionStore.cancelCurrent(), onBack: questionSnapshot.canGoBack
++    const questionPanelNode = questionSnapshot !== null ? (_jsx(AskUserQuestionPanel, { question: questionSnapshot.question, position: questionSnapshot.position, total: questionSnapshot.total, answered: questionSnapshot.answered, initialDraft: questionSnapshot.draft, planView: planReviewViewRef.current, onAnswer: selection => questionStore.answerCurrent(selection), onCancel: () => questionStore.cancelCurrent(), onBack: questionSnapshot.canGoBack
+             ? draft => questionStore.backCurrent(draft)
+             : undefined }, questionSnapshot.key)) : null;
+     const interruptPanel = approvalPanelNode ?? questionPanelNode;
+--- a/lib/types/components/questions/PlanReviewPanel.js
++++ b/lib/types/components/questions/PlanReviewPanel.js
+@@ -31,7 +31,7 @@
+ import { isPlainReturnInput } from '../../utils/modifiers.js';
+ import { stringWidth } from '../../ink/stringWidth.js';
+ const PENCIL = '✎';
+-export function PlanReviewPanel({ question, onAnswer, onCancel, }) {
++export function PlanReviewPanel({ question, onAnswer, onCancel, view, }) {
+     const options = question.options ?? [];
+     const approveLabel = question.intent?.approve ?? options[0]?.label;
+     const declineLabel = options.find(option => option.label !== approveLabel)?.label;
+@@ -66,28 +66,25 @@
+     const detailLines = question.detail === undefined
+         ? 0
+         : question.detail.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(stringWidth(line) / bodyWidth)), 0);
+-    // DSH-PLAN-REVIEW-READABLE-BODY (PI.05.3): a slit body is unreadable, so
+-    // when a long plan cannot fit the compact budget AND that budget is below a
+-    // readable floor, open in the full-plan view instead — the plan is what the
+-    // user asked to read; the collapse hint tells them Ctrl+O returns to the
+-    // options. Unchanged whenever the plan fits or the terminal is tall enough
+-    // (the compact slit was ~5 rows on the user's 71x23 pane: two wrapped plan
+-    // steps visible out of 185). Only fires when the full view really helps.
+-    const MIN_BODY_READABLE = 8;
+-    // DSH-PLAN-REVIEW-OPTIONS-VISIBLE (PI.05.3): the full-plan view keeps the
+-    // decision rows on screen so the pointer stays visible and the up/down
++    // DSH-PLAN-REVIEW-TRANSCRIPT-READ (PI.05.5): the plan is not duplicated in
++    // this panel on open. PI.05.4 prints the whole plan into the transcript
++    // above (owner 2026-11-03: "скроллом обычным должен видеть его ВЫВЕДЕННЫМ
++    // над вопросом согласия"), and this panel is the decision strip under it.
++    // The PI.05.3 auto-opened body slit was retired: it ate the frame (71x23:
++    // transcript crushed to 3 rows) and duplicated the printed plan without
++    // letting either copy be read whole. Ctrl+O still gives the in-panel view,
++    // paged by Chat through the seam below (inline has no wheel events).
++    // DSH-PLAN-REVIEW-OPTIONS-VISIBLE (PI.05.3): the Ctrl+O full-plan view keeps
++    // the decision rows on screen so the pointer stays visible and the up/down
+     // arrows keep moving between the questions (user report 2026-11-02: "нет
+     // указателей и не работают стрелки"). The decision strip costs the option
+     // rows plus one divider/space row; the plan body takes what is left.
+     const decisionStripRows = optionRows + 1;
+     const expandedViewHeight = Math.max(0, terminalRows - 7 - decisionStripRows);
+-    const planNeedsFullView = question.detail !== undefined
+-        && detailLines > baseDetailMax
+-        && baseDetailMax < MIN_BODY_READABLE
+-        && expandedViewHeight > baseDetailMax;
+-    /** Ctrl+O: hide the question/decision rows and give the plan the whole
+-     *  viewport. Scrolling (PgUp/PgDn) still works in both modes. */
+-    const [expanded, setExpanded] = React.useState(planNeedsFullView);
++    /** Ctrl+O: show the plan body inside the panel (Chat pages it with
++     *  PgUp/PgDn while expanded; the wheel works in fullscreen) while the
++     *  transcript keeps the printed copy above. */
++    const [expanded, setExpanded] = React.useState(false);
+     // The scroll hint occupies its own marginTop (1 in the compact view, 0 when
+     // expanded) plus one text row. Charge both rows against the body budget,
+     // but only when at least one body row remains afterwards — otherwise the
+@@ -116,6 +113,27 @@
+             ? t('plan-review-scroll-hint')
+             : null;
+     const detailScrollRef = React.useRef(null);
++    // DSH-PLAN-REVIEW-TRANSCRIPT-READ (PI.05.5): publish the Ctrl+O state and
++    // its pager to Chat, which owns PgUp/PgDn while this panel is mounted.
++    // Expanded: the transcript is not visible, so the keys page the body.
++    // Compact: Chat pages the transcript (the plan printed by PI.05.4).
++    React.useEffect(() => {
++        if (view === undefined)
++            return undefined;
++        view.expanded = expanded;
++        view.page = expanded
++            ? (direction) => {
++                const step = Math.max(1, bodyHeight - 2);
++                const box = detailScrollRef.current;
++                if (box !== null)
++                    box.scrollTo(box.getScrollTop() + direction * step);
++            }
++            : null;
++        return () => {
++            view.expanded = false;
++            view.page = null;
++        };
++    }, [view, expanded, bodyHeight]);
+     const inputFocused = focusIndex === options.length;
+     // DSH-CARET-FOCUS-BLINK: caret only in the focused feedback row, 530 ms blink,
+     // gated on terminal focus by useBlink (rev2). Solid when the window loses focus.
+@@ -178,15 +196,24 @@
+         // modal owner while it is mounted (it replaces the questionnaire UI
+         // entirely — Chat yields on questionSnapshot). Consume every key so no
+         // later-registered listener can double-handle Esc/Enter/typing. This
+-        // handler keeps running: the wheel/PgUp/PgDn/Ctrl+O branches below
+-        // still scroll and toggle the plan.
++        // handler keeps running: the wheel/Ctrl+O branches below still act on
++        // the panel (PgUp/PgDn are dispatched by Chat — see the seam above).
+         event.stopImmediatePropagation();
+-        // Steal the wheel while this panel is mounted so Chat's fallback cannot
+-        // scroll the transcript. Position-first already hits the ScrollBox when
+-        // the pointer is over it; this covers the option/hint rows and any
+-        // dispatchWheelAt miss. Up/Down stay on the decision rows.
++        // DSH-PLAN-REVIEW-TRANSCRIPT-READ (PI.05.5): the wheel pages the Ctrl+O
++        // body when it owns the frame; in the compact strip the body is not
++        // rendered, so the wheel is handed to the transcript through Chat's
++        // scrollTranscript seam. This panel consumes every key while mounted
++        // (TR.07.1), so the seam is the only path for that fallback.
+         if (key.wheelUp || key.wheelDown) {
+-            detailScrollRef.current?.scrollBy(key.wheelUp ? -3 : 3);
++            const direction = key.wheelUp ? -1 : 1;
++            if (expanded) {
++                const box = detailScrollRef.current;
++                if (box !== null)
++                    box.scrollTo(box.getScrollTop() + direction * 3);
++            }
++            else {
++                view?.scrollTranscript?.(direction * 3);
++            }
+             event.stopImmediatePropagation();
+             return;
+         }
+@@ -194,15 +221,10 @@
+             onCancel();
+             return;
+         }
+-        // PgUp/PgDn page the plan body in both modes (arrows stay on the
+-        // decision rows / feedback caret); Ctrl+O toggles the full-plan view.
+-        // Taken before the arrow handlers so typing feedback cannot eat them.
+-        if (key.pageUp || key.pageDown) {
+-            const step = Math.max(1, bodyHeight - 2);
+-            detailScrollRef.current?.scrollBy(key.pageUp ? -step : step);
+-            event.stopImmediatePropagation();
+-            return;
+-        }
++        // DSH-PLAN-REVIEW-TRANSCRIPT-READ (PI.05.5): PgUp/PgDn are NOT taken
++        // here — Chat dispatches them (transcript in compact, this body's
++        // pager in expanded; Chat's listener runs first). Arrows stay on the
++        // decision rows / feedback caret; Ctrl+O toggles the in-panel view.
+         if (key.ctrl && input === 'o') {
+             setExpanded(value => !value);
+             event.stopImmediatePropagation();
+@@ -310,7 +332,7 @@
+         setFocusIndex(options.length);
+         setError(null);
+     };
+-    return (_jsxs(Box, { flexDirection: "column", marginTop: 1, paddingLeft: 2, paddingRight: 2, width: "100%", children: [_jsx(Divider, { color: "permission", title: ` ${question.header ?? t('plan-review-fallback-header')} ` }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [!expanded && _jsx(Text, { bold: true, wrap: "wrap", children: question.question }), question.detail !== undefined && bodyHeight > 0 && (_jsx(Box, { flexDirection: "column", marginTop: expanded ? 0 : 1, height: bodyHeight, flexShrink: 0, children: _jsx(ScrollBox, { ref: detailScrollRef, flexDirection: "column", flexGrow: 1, height: bodyHeight, children: _jsx(Markdown, { children: question.detail }) }) })), scrollHint !== null && (_jsx(Box, { marginTop: expanded ? 0 : 1, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: scrollHint }) }))] }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [options.map((option, index) => {
++    return (_jsxs(Box, { flexDirection: "column", marginTop: 1, paddingLeft: 2, paddingRight: 2, width: "100%", children: [_jsx(Divider, { color: "permission", title: ` ${question.header ?? t('plan-review-fallback-header')} ` }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [!expanded && _jsx(Text, { bold: true, wrap: "wrap", children: question.question }), expanded && question.detail !== undefined && bodyHeight > 0 && (_jsx(Box, { flexDirection: "column", marginTop: expanded ? 0 : 1, height: bodyHeight, flexShrink: 0, children: _jsx(ScrollBox, { ref: detailScrollRef, flexDirection: "column", flexGrow: 1, height: bodyHeight, children: _jsx(Markdown, { children: question.detail }) }) })), scrollHint !== null && (_jsx(Box, { marginTop: expanded ? 0 : 1, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: scrollHint }) }))] }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [options.map((option, index) => {
+                         const focused = index === focusIndex;
+                         const isApprove = option.label === approveLabel;
+                         return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(index), onMouseEnter: () => setHoverIndex(index), onMouseLeave: () => setHoverIndex(current => (current === index ? -1 : current)), backgroundColor: hoverIndex === index && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, children: focused ? POINTER : ' ' }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1, children: [_jsxs(Text, { color: focused || isApprove ? 'claude' : undefined, wrap: "wrap", children: [index + 1, ". ", option.label] }), option.description !== undefined && (_jsx(Text, { dimColor: true, wrap: "wrap", children: option.description }))] })] }, option.label));
+--- a/lib/types/components/questions/AskUserQuestionPanel.js
++++ b/lib/types/components/questions/AskUserQuestionPanel.js
+@@ -26,12 +26,12 @@
+ const CHECKED = '◉';
+ const UNCHECKED = '○';
+ const PENCIL = '✎';
+-export function AskUserQuestionPanel({ question, position, total, answered, initialDraft, onAnswer, onCancel, onBack, }) {
++export function AskUserQuestionPanel({ question, position, total, answered, initialDraft, onAnswer, onCancel, onBack, planView, }) {
+     // Plan-mode's exit_plan_mode ask carries a presentation intent: render
+     // the CC-style decision card instead of the generic questionnaire. The
+     // branch precedes every hook so hook order stays stable per remount key.
+     if (question.intent?.kind === 'plan-review') {
+-        return _jsx(PlanReviewPanel, { question: question, onAnswer: onAnswer, onCancel: onCancel });
++        return _jsx(PlanReviewPanel, { question: question, onAnswer: onAnswer, onCancel: onCancel, view: planView });
+     }
+     const options = question.options ?? [];
+     const multiSelect = question.multiSelect === true;

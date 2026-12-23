@@ -1,0 +1,245 @@
+# Goal:      CH.08.2 — размещение строки основного агента: ПОЛНЫЙ набор из 5
+#            вариантов. Поле `statusBar.agentRowPlacement`:
+#              below                       — под статус-строкой (дефолт);
+#              between-subagents-and-input — между блоком субагентов и инпутом;
+#              above-subagents             — над блоком субагентов;
+#              merged-with-subagents       — первой строкой ВНУТРИ блока (проп
+#                                            agentRow в GoalTodoPanel);
+#              hidden                      — не показывать.
+#            Чистая нормализация в bottomLayout.js, рендер в Chat.js, плумбинг
+#            enum-а в схеме/префах/хабе/демо.
+# Family:    CH.08
+# Status:    live
+# Files:     lib/types/components/Chat/bottomLayout.js,
+#            lib/types/screens/Chat.js,
+#            lib/types/components/GoalTodoPanel.js,
+#            lib/types/dsh-adapter/plugin.js,
+#            lib/types/tuiDisplayPrefs.js,
+#            lib/types/components/hubSettings.js,
+#            lib/types/components/SettingsExamples.js
+# Marker:    DSH-MAINAGENT-ROW-PLACEMENT
+# Evidence:  node --test tests/mainagent-row-placement.test.mjs tests/bottom-layout.test.mjs → 0 fail
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-LAYOUT-BOTTOM-20261102, батч-2);
+#            расширено до 5 вариантов — TG-DSH-DRIFT-STABILIZE-20261103 фаза 1.
+#
+# База: правая сторона = pristine + ... + HB.09.2 (владеет схемой/префы/хаб).
+# Порядок серии: HB.09.2 → CH.08.2 → ... → CH.08.4 (в конце). CH.08.4 трогает
+# ТОЛЬКО ниже-цепочку (агент-строка ↔ StatusLine) и bottomLayout.compactAgentRowText;
+# этот патч в тех строках не меняет ничего — обе стороны указывают на ранее
+# существующий ниже-рендер, поэтому порядок сохраняется.
+--- a/lib/types/components/Chat/bottomLayout.js
++++ b/lib/types/components/Chat/bottomLayout.js
+@@ -130,3 +130,42 @@
+         return '…';
+     return `${source.slice(0, limit - 1)}…`;
+ }
++
++/**
++ * dsh-overrides CH.08.2 — placement of the main-agent row inside the bottom
++ * stack. The user asked for the FULL five-way choice of where the main
++ * agent's own line sits relative to the subagent block and the input frame:
++ *
++ *   below                       — under the status line (default; the row is
++ *                                 the last chrome line under the input).
++ *   between-subagents-and-input — between the subagent block and the input.
++ *   above-subagents             — above the subagent block (top of the stack).
++ *   merged-with-subagents       — the first row INSIDE the subagent block.
++ *   hidden                      — not shown at all.
++ */
++// DSH-MAINAGENT-ROW-PLACEMENT (dsh-overrides CH.08.2): below |
++// between-subagents-and-input | above-subagents | merged-with-subagents | hidden.
++export const AGENT_ROW_PLACEMENTS = Object.freeze([
++    'below',
++    'between-subagents-and-input',
++    'above-subagents',
++    'merged-with-subagents',
++    'hidden',
++]);
++
++/** The placement used when no preference has been stored. */
++export const DEFAULT_AGENT_ROW_PLACEMENT = 'below';
++
++/**
++ * Normalize an arbitrary stored value into a valid placement.
++ *
++ * Whitelist of the five placements; anything else (including the retired
++ * `above`) falls back to the default `below`.
++ *
++ * @param {unknown} value - Stored preference.
++ * @returns {'below'|'between-subagents-and-input'|'above-subagents'|'merged-with-subagents'|'hidden'}
++ *   The default when the value is unknown.
++ */
++export function normalizeAgentRowPlacement(value) {
++    return AGENT_ROW_PLACEMENTS.includes(value) ? value : DEFAULT_AGENT_ROW_PLACEMENT;
++}
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -52,7 +52,7 @@
+ // dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: pure view-cycle transitions.
+ import { currentViewMode, nextViewMode, viewModeFlags, viewModeFromSettings } from '../components/Chat/subagentViewMode.js';
+ // dsh-overrides CH.08 — DSH-BOTTOM-LAYOUT-STACK: adaptive gap + main-agent row.
+-import { adaptiveGapRows, agentRowHeight, compactAgentRowText, nextAgentRowMode, normalizeAgentRowMode, truncateToBudget as truncateAgentRow } from '../components/Chat/bottomLayout.js';
++import { adaptiveGapRows, agentRowHeight, compactAgentRowText, nextAgentRowMode, normalizeAgentRowMode, normalizeAgentRowPlacement, truncateToBudget as truncateAgentRow } from '../components/Chat/bottomLayout.js';
+ import { AutoRecapRow } from '../components/AutoRecapRow.js';
+ import { BalanceReportRow } from '../components/BalanceReportRow.js';
+ import { LoadedContextPanel } from '../components/LoadedContextPanel.js';
+@@ -554,6 +554,11 @@
+     const toggleAgentRowMode = () => {
+         channel.setStatusBar?.({ agentRowMode: nextAgentRowMode(agentRowMode) });
+     };
++    // dsh-overrides CH.08.2: where the main-agent row sits — the full five-way
++    // choice: `below` (default, under the status line), `between-subagents-and-input`,
++    // `above-subagents`, `merged-with-subagents` (first row inside the panel), or
++    // `hidden`. Owned by `statusBar.agentRowPlacement`.
++    const agentRowPlacement = normalizeAgentRowPlacement(channel.statusBar?.agentRowPlacement);
+     const [thinkingVisible, setThinkingVisible] = React.useState(true);
+     /** ctrl+r history-search entries (loaded on open, persists). */
+     const [historyEntries, setHistoryEntries] = React.useState([]);
+@@ -3632,7 +3637,7 @@
+                         // the bottom push when a new status was written into it — cannot exist.
+                         // The animated status now lives in the status bar data row (StatusLine
+                         // statusRow/statusActive below).
+-                        _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: viewModeFromSettings(channel.statusBar, todoCollapsed), onToggle: cycleGoalTodoView }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
++                        agentRowPlacement === 'above-subagents' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: viewModeFromSettings(channel.statusBar, todoCollapsed), onToggle: cycleGoalTodoView, agentRow: agentRowPlacement === 'merged-with-subagents' ? _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }) : null }), agentRowPlacement === 'between-subagents-and-input' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
+                                 // An expanded auto recap collapses back to its dim row;
+                                 // a manual /recap closes outright.
+                                 if (recap.auto) {
+@@ -3666,7 +3671,7 @@
+                         // clock and shifting every row-count layout invariant.
+                         channel.agentViewRows !== undefined && backgroundAgentsNeedingInput > 0
+                             ? backgroundAgentsNeedingInput
+-                            : undefined, controllerRef: promptControllerRef })] })), adaptiveGap && _jsx(Box, { height: 1 }, 'agent-row-gap'), _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, statusRow: statusRow, statusActive: statusActive, wake: wakeBand === undefined
++                            : undefined, controllerRef: promptControllerRef })] })), agentRowPlacement === 'below' && adaptiveGap && _jsx(Box, { height: 1 }, 'agent-row-gap'), agentRowPlacement === 'below' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, statusRow: statusRow, statusActive: statusActive, wake: wakeBand === undefined
+                             ? undefined
+                             : {
+                                 band: wakeBand,
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -333,7 +333,7 @@
+         ] }));
+ }
+ 
+-export function GoalTodoPanel({ channel, collapsed = false, onToggle, viewMode = 'todos', }) {
++export function GoalTodoPanel({ channel, collapsed = false, onToggle, viewMode = 'todos', agentRow = null, }) {
+     const goal = channel.goal;
+     const allTodos = channel.todos ?? [];
+     const doneCount = allTodos.filter(todo => todo.status === 'completed').length;
+@@ -448,7 +448,10 @@
+     // The clock's value is relative (0 at app start), while agent.startedAt is
+     // an epoch — use the tick purely as invalidation and read Date.now() here.
+     useAnimationFrame(effectiveView === 'cards' && liveAgents.length > 0 ? 1000 : null);
+-    if (goal === undefined && !showTodoSection)
++    // dsh-overrides CH.08.2: the main-agent row can ride INSIDE this panel
++    // (`merged-with-subagents`). If the caller supplied it, an otherwise-empty
++    // panel must still mount so the row has a home.
++    if (goal === undefined && !showTodoSection && agentRow == null)
+         return null;
+     // dsh-overrides 13: live subagents and their mirrored todos. The store
+     // keeps the last `todo/write` snapshot per child (subagents.js); the
+@@ -621,7 +624,7 @@
+     if (hiddenSubRows > 0)
+         combined.push({ content: t('goal-todo-agent-more', { n: hiddenSubRows }), sub: { live: false, overflow: true } });
+     const rows = walkTree(combined, [], { mainCount: 0, merged: mergedRunning }, []);
+-    return (_jsxs(Box, { flexDirection: "column", paddingLeft: 2, paddingRight: 2, children: [goal !== undefined && (_jsxs(Box, { flexDirection: "column", marginBottom: showTodoSection ? 1 : 0, children: [_jsxs(Box, { flexDirection: "row", width: "100%", children: [_jsx(Text, { color: "suggestion", children: "�� " }), _jsx(Box, { flexGrow: 1, flexShrink: 1, children: effectEnabled('headerTextGradient')
++    return (_jsxs(Box, { flexDirection: "column", paddingLeft: 2, paddingRight: 2, children: [agentRow, goal !== undefined && (_jsxs(Box, { flexDirection: "column", marginBottom: showTodoSection ? 1 : 0, children: [_jsxs(Box, { flexDirection: "row", width: "100%", children: [_jsx(Text, { color: "suggestion", children: "�� " }), _jsx(Box, { flexGrow: 1, flexShrink: 1, children: effectEnabled('headerTextGradient')
+                         ? _jsx(Text, { bold: true, wrap: "truncate", children: gradientText(String(goal.objective), now, gtpParseRGB(getTheme(glThemeName).suggestion) ?? { r: 133, g: 150, b: 190 }, gtpParseRGB(getTheme(glThemeName).claudeShimmer) ?? { r: 171, g: 194, b: 236 }, 2400) })
+                         : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), allTodos.length > 0 && (_jsxs(Text, { dimColor: true, children: ["✓"] })), allTodos.length > 0 && (_jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime })), (subagentRowsOn || cardsMode || mixedMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " ", liveAgents.length, " agents"] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", liveJobs.length, " jobs"] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", height: subagentRowHeight(agentCards.length), flexShrink: 0, children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4) }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
+                 // dsh-overrides 14: one flat row list from the tree walk.
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -580,8 +580,9 @@
+                 // this schemastery has no literal()).
+                 subagentView: Schema.union(['todos', 'cards', 'mixed', 'fold']).default(DEFAULT_STATUS_BAR.subagentView),
+                 agentRowMode: Schema.union(['compact', 'expanded']).default(DEFAULT_STATUS_BAR.agentRowMode),
+-                // dsh-overrides CH.08.2: where the main-agent row sits.
+-                agentRowPlacement: Schema.union(['below', 'above']).default(DEFAULT_STATUS_BAR.agentRowPlacement),
++                // dsh-overrides CH.08.2: where the main-agent row sits — the full
++                // five-way placement enum.
++                agentRowPlacement: Schema.union(['below', 'between-subagents-and-input', 'above-subagents', 'merged-with-subagents', 'hidden']).default(DEFAULT_STATUS_BAR.agentRowPlacement),
+             }).default({ ...DEFAULT_STATUS_BAR }),
+             // Header pixel whale art; on unless settings.yaml says otherwise.
+             whale: Schema.boolean().default(true),
+--- a/lib/types/tuiDisplayPrefs.js
++++ b/lib/types/tuiDisplayPrefs.js
+@@ -62,11 +62,14 @@
+     // fixed single row; `expanded` grows to the plan step count. Default is
+     // compact — a multi-step plan must not reflow the layout on arrival.
+     agentRowMode: 'compact',
+-    // dsh-overrides CH.08.2: where the main-agent row sits — `below` (under the
+-    // input, default) or `above` (grouped with the subagent strip over it).
++    // dsh-overrides CH.08.2: where the main-agent row sits — the full five-way
++    // placement. Default `below`.
+     agentRowPlacement: 'below',
+ })
+ const TOOL_BACKGROUNDS = new Set(['none', 'subtle', 'strong']);
++// dsh-overrides CH.08.2: the main-agent row placements (mirrors
++// bottomLayout.AGENT_ROW_PLACEMENTS; a Set for the normalize whitelist).
++const AGENT_ROW_PLACEMENTS = new Set(['below', 'between-subagents-and-input', 'above-subagents', 'merged-with-subagents', 'hidden']);
+ const SCROLL_GUTTERS = new Set(['timeline', 'scrollbar', 'hidden']);
+ const STATUS_BAR_KEYS = Object.keys(DEFAULT_STATUS_BAR);
+ /** Normalize untrusted/config-layer values without mutating the input. */
+@@ -104,9 +107,10 @@
+         // dsh-overrides CH.08: subagentView is an enum (todos|cards|mixed|fold).
+         else if (key === 'subagentView')
+             normalized[key] = (input[key] === 'cards' || input[key] === 'mixed' || input[key] === 'fold') ? input[key] : 'todos';
+-        // dsh-overrides CH.08.2: agentRowPlacement is an enum (below|above).
++        // dsh-overrides CH.08.2: agentRowPlacement is an enum
++        // (below|between-subagents-and-input|above-subagents|merged-with-subagents|hidden).
+         else if (key === 'agentRowPlacement')
+-            normalized[key] = input[key] === 'above' ? 'above' : 'below';
++            normalized[key] = AGENT_ROW_PLACEMENTS.has(input[key]) ? input[key] : 'below';
+     }
+     return normalized;
+ }
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -391,12 +391,15 @@
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'agentRowPlacement',
+-                demoLines: 3,
++                demoLines: 5,
+                 options: [
+-                    { value: 'below', label: 'below (under the input)' },
+-                    { value: 'above', label: 'above (over the input, with the strip)' },
++                    { value: 'below', label: 'below (under the input, default)' },
++                    { value: 'between-subagents-and-input', label: 'between subagents and input' },
++                    { value: 'above-subagents', label: 'above the subagent block' },
++                    { value: 'merged-with-subagents', label: 'merged (top row of the subagent block)' },
++                    { value: 'hidden', label: 'hidden (never shown)' },
+                 ],
+-                hint: 'Where the main-agent row sits relative to the input frame: below (default) puts it under the input beside the status line; above groups it with the subagent strip over the input.',
++                hint: 'Where the main-agent row sits in the bottom stack: below (default) — under the status line, under the input; between-subagents-and-input — between the subagent block and the input; above-subagents — above the subagent block; merged-with-subagents — the first row inside the subagent block; hidden — not shown.',
+             },
+             {
+                 path: ['statusBar', 'subagentAutoExpand'],
+--- a/lib/types/components/SettingsExamples.js
++++ b/lib/types/components/SettingsExamples.js
+@@ -246,15 +246,19 @@
+     return (_jsx(Box, { flexDirection: 'column', children: lines.map((text, index) => (_jsx(Box, { height: 1, overflow: 'hidden', children: _jsx(Text, { dimColor: mode !== 'cards', wrap: 'truncate-end', children: text || ' ' }) }, index))) }));
+ }
+ /**
+- * dsh-overrides CH.08.2: the main-agent row POSITION demo — below (under the
+- * input, beside the status line) vs above (grouped with the subagent strip
+- * over the input). Static frames; the real stack is described in the hint.
++ * dsh-overrides CH.08.2: the main-agent row POSITION demo — one static frame
++ * per placement (below / between / above / merged / hidden). Static frames;
++ * the real stack is described in the hint.
+  */
+ function AgentRowPlacementExample({ value }) {
+-    const above = value === 'above';
+-    const lines = above
+-        ? ['❯ step 1/3', '◐ explorer · 2/3 · 4s', '  ─── input ───']
+-        : ['  ─── input ───', '  status line', '❯ step 1/3'];
++    const frames = {
++        below: ['  ─── input ───', '  status line', '❯ step 1/3'],
++        'between-subagents-and-input': ['◐ explorer · 2/3 · 4s', '❯ step 1/3', '  ─── input ───'],
++        'above-subagents': ['❯ step 1/3', '◐ explorer · 2/3 · 4s', '  ─── input ───'],
++        'merged-with-subagents': ['❯ step 1/3', '◐ explorer · 2/3 · 4s', '  ─── input ───'],
++        hidden: ['◐ explorer · 2/3 · 4s', '  ─── input ───', '  status line'],
++    };
++    const lines = frames[value] ?? frames.below;
+     return (_jsx(Box, { flexDirection: 'column', children: lines.map((text, index) => (_jsx(Box, { height: 1, overflow: 'hidden', children: _jsx(Text, { dimColor: text.startsWith('  ─'), wrap: 'truncate-end', children: text }) }, index))) }));
+ }
+ /**

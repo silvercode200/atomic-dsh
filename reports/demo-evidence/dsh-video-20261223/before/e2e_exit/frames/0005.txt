@@ -1,0 +1,53 @@
+[32;1msoc-node2-golden-1790438633[m [Created [35;1m40m 58s[m ago] 
+[32;1msoc-node2-capprobe-1790438499[m [Created [35;1m43m 12s[m ago] 
+[32;1msoc-diag3-1790438082[m [Created [35;1m50m 9s[m ago] 
+[32;1msoc-cap2-1790438064[m [Created [35;1m50m 27s[m ago] 
+[32;1msoc-diag2-1790438028[m [Created [35;1m51m 4s[m ago] 
+[32;1msoc-cap-probe-1790437814[m [Created [35;1m54m 37s[m ago] 
+[32;1msoc-node2-golden-run-1790437714[m [Created [35;1m56m 17s[m ago] 
+[32;1msoc-node2-golden-1790437649[m [Created [35;1m57m 23s[m ago] 
+[32;1mzz[m [Created [35;1m7h 33m 41s[m ago] 
+[32;1mzz2[m [Created [35;1m1day 2h 52m 7s[m ago] 
+[32;1mzz3[m [Created [35;1m1day 8h 59m 9s[m ago] (current)
+[32;1mztest[m [Created [35;1m1day 8h 59m 14s[m ago] 
+[32;1mzz9[m [Created [35;1m6days 18h 14m 31s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdsh-vmdev-routing[m [Created [35;1m13days 18h 18m 19s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdsh-vmdev-s2[m [Created [35;1m14days 1h 43m 25s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdsh-vmdev-s1[m [Created [35;1m14days 2h 27m 37s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdsh-zorin-wbc2[m [Created [35;1m14days 3h 2m 45s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-dsh8[m [Created [35;1m14days 15h 57m 38s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-dsh7[m [Created [35;1m14days 16h 16s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-dsh6[m [Created [35;1m14days 16h 11m 43s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-dsh4[m [Created [35;1m14days 16h 42m 51s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-dsh3[m [Created [35;1m14days 16h 50m 55s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-zr1[m [Created [35;1m14days 16h 53m 31s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-dsh1[m [Created [35;1m14days 17h 13m[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e10[m [Created [35;1m14days 18h 3m 18s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e9[m [Created [35;1m14days 18h 7m 9s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e8[m [Created [35;1m14days 18h 10m 57s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e7[m [Created [35;1m14days 18h 15m[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e6[m [Created [35;1m14days 18h 19m 32s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e5[m [Created [35;1m14days 18h 26m 42s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e4[m [Created [35;1m14days 18h 36m 52s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e3[m [Created [35;1m14days 18h 47m 48s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmks-e2e[m [Created [35;1m14days 19h 8m 12s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1msoc-termseer[m [Created [35;1m16days 5h 6m 9s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mztest-wctrl[m [Created [35;1m16days 21h 17m 3s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mztest-bt[m [Created [35;1m16days 21h 33m 22s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mztest-ctrl[m [Created [35;1m16days 21h 37m 32s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mztest-dshpatch[m [Created [35;1m16days 21h 43m 30s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mztest-dsh[m [Created [35;1m16days 23h 45m 28s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mztverify[m [Created [35;1m17days 4h 4m 58s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mautoheal-e2e[m [Created [35;1m21days 19h 19m 2s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mautoheal-test[m [Created [35;1m21days 19h 31m 21s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdshres2[m [Created [35;1m21days 20h 35m 35s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdshres[m [Created [35;1m21days 20h 40m 38s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mfinalverify[m [Created [35;1m22days 17m 20s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmodelfix[m [Created [35;1m22days 27m 13s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mmodeltest[m [Created [35;1m22days 31m 39s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdshsc2[m [Created [35;1m22days 36m 37s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mpermdbg[m [Created [35;1m22days 39m 4s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdshscroll[m [Created [35;1m22days 49m 3s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mdshalt[m [Created [35;1m22days 2h 15m 21s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mznegtest[m [Created [35;1m22days 5h 33m 2s[m ago] ([31;1mEXITED[m - attach to resurrect)
+[32;1mzellij[m [Created [35;1m24days 19h 53m 52s[m ago] ([31;1mEXITED[m - attach to resurrect)

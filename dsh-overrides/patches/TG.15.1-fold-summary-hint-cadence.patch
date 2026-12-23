@@ -1,0 +1,155 @@
+# Goal:      dsh-overrides 98 — C-q-цикл больше не «пропускает» карточки субагентов
+#            (нормализация текущего вида: нет todos + живые агенты → cards),
+#            в fold выводится строка-саммари статуса (✓ N/M · ◐ K agents ·
+#            jobs J и текущая задача), а подсказка по клавишам — не постоянный
+#            хром: 30 с каждые 10 мин, только при статичном статусе и columns ≥ 80.
+#            Каденция — цепочка одноразовых таймеров, а не анимационный клок
+#            (в простое нет ре-рендеров раз в секунду).
+# Family:    TG.15
+# Status:    live
+# Files:     lib/types/components/GoalTodoPanel.js, lib/types/screens/Chat.js
+# Marker:    DSH-FOLD-HINT-CADENCE-V2
+# Evidence:  юзер: «при переключении не было режима карточек субагентов… в фолде
+#            надо выводить хотябы саммари стату (сколько агентов, задач, последняя
+#            текущая в работе)… пусть не всё время показывается, а хотя бы раз
+#            в 10 минут, когда статичен статус, на секунд 30».
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -384,15 +384,49 @@
+     const [glThemeName] = useTheme();
+     const [, headerTime] = useAnimationFrame(allTodos.length > 0 && (effectEnabled('todoProgressBar') || effectEnabled('headerGlimmer')) ? 120 : null);
+     const { columns } = useTerminalSize();
+-    // DSH-PANEL-HEADER-COMPACT: below 80 columns the view-cycle hint only steals rows — hide it; the key still works.
+-    const showViewHint = columns >= 80;
+-    // dsh-overrides 84: cards mode keeps its own 1s clock — the goal timer
+-    // above freezes without an open goal, which is exactly when subagents may
+-    // still be running. Subscribed only while cards are actually on screen.
+-    const [, cardTime] = useAnimationFrame(viewMode === 'cards' &&
+-        (channel.subagents ?? []).some(isLiveAgent)
+-        ? 1000
+-        : null);
++    // dsh-overrides TG.15.1: the view-cycle hint is an occasional affordance, not
++    // permanent chrome — show it for 30 s every 10 min while the status is static
++    // (no live agents, no working turn). Hidden on narrow panes and while busy.
++    // DSH-PANEL-HEADER-COMPACT / DSH-FOLD-HINT-CADENCE-V2: below 80 columns the
++    // view-cycle hint only steals rows — hide it; the key still works.
++    const HINT_SHOW_MS = 30_000;
++    const HINT_PERIOD_MS = 600_000;
++    const statusStatic = !(channel.subagents ?? []).some(isLiveAgent) && !channel.working;
++    // DSH-FOLD-HINT-CADENCE-V2: the view-cycle hint shows for 30 s every 10 min while
++    // the status is static — a timer chain, not a per-second clock (idle renders).
++    const [hintVisible, setHintVisible] = React.useState(false);
++    // Remember the last show so a busy→static transition does not restart the
++    // period (the user asked for once per 10 min, not once per turn).
++    const hintShownAtRef = React.useRef(0);
++    React.useEffect(() => {
++        if (columns < 80 || !statusStatic) {
++            setHintVisible(false);
++            return;
++        }
++        let cancelled = false;
++        let timer;
++        const show = () => {
++            if (cancelled)
++                return;
++            hintShownAtRef.current = Date.now();
++            setHintVisible(true);
++            timer = setTimeout(() => {
++                if (cancelled)
++                    return;
++                setHintVisible(false);
++                // Period is measured show→show: the visible window is part of it.
++                timer = setTimeout(show, HINT_PERIOD_MS - HINT_SHOW_MS);
++            }, HINT_SHOW_MS);
++        };
++        const sinceLast = Date.now() - hintShownAtRef.current;
++        timer = setTimeout(show, sinceLast >= HINT_PERIOD_MS ? 0 : HINT_PERIOD_MS - sinceLast);
++        return () => {
++            cancelled = true;
++            clearTimeout(timer);
++            setHintVisible(false);
++        };
++    }, [columns, statusStatic]);
++    const showViewHint = hintVisible;
+     React.useEffect(() => {
+         // Tick only while the goal is open; a complete goal freezes the last
+         // elapsed reading instead of counting past the finish line.
+@@ -446,6 +480,13 @@
+     const liveAgents = (channel.subagents ?? []).filter(isLiveAgent);
+     const effectiveView = (allTodos.length === 0 && liveAgents.length > 0) ? 'cards' : viewMode;
+     const showTodoSection = allTodos.length > 0 || liveAgents.length > 0;
++    // dsh-overrides 84: cards mode keeps its own 1s clock — the goal timer
++    // above freezes without an open goal, which is exactly when subagents may
++    // still be running. Keyed on the EFFECTIVE view: a forced cards strip must
++    // keep its durations live even though the viewMode prop still says todos.
++    // The clock's value is relative (0 at app start), while agent.startedAt is
++    // an epoch — use the tick purely as invalidation and read Date.now() here.
++    useAnimationFrame(effectiveView === 'cards' && liveAgents.length > 0 ? 1000 : null);
+     if (goal === undefined && !showTodoSection)
+         return null;
+     // dsh-overrides 13: live subagents and their mirrored todos. The store
+@@ -453,11 +494,20 @@
+     // jobs counter mirrors the StatusLine chip minus kind==='subagent' —
+     // background subagents are already counted as agents.
+     const liveJobs = (channel.backgroundJobs ?? []).filter(job => (job.status === 'running' || job.status === 'stopping') && job.kind !== 'subagent');
++    // dsh-overrides TG.15.1: folded view keeps a real status summary — task and
++    // agent counts plus the current in-work item — instead of a blank strip.
++    const foldSummaryParts = [];
++    if (allTodos.length > 0)
++        foldSummaryParts.push(`✓ ${doneCount}/${allTodos.length}`);
++    if (liveAgents.length > 0)
++        foldSummaryParts.push(`◐ ${liveAgents.length} agents`);
++    if (liveJobs.length > 0)
++        foldSummaryParts.push(`jobs ${liveJobs.length}`);
+     // dsh-overrides 84: cards view — one two-line card per live subagent
+     // instead of the todo tree. Built here (not in the render branch) so the
+     // header counters and the card strip read the same snapshot.
+     const cardsMode = effectiveView === 'cards';
+-    const cardNow = cardTime || Date.now();
++    const cardNow = Date.now();
+     const agentCards = cardsMode
+         ? liveAgents.map((agent, index) => {
+             const progress = agent.todoProgress;
+@@ -486,9 +536,6 @@
+         ? inProgressIndex
+         : allTodos.findIndex(todo => todo.status !== 'completed');
+     const current = currentIdx >= 0 ? allTodos[currentIdx] : undefined;
+-    const next = currentIdx >= 0
+-        ? allTodos.slice(currentIdx + 1).find(todo => todo.status !== 'completed')
+-        : undefined;
+     // dsh-overrides 14: assemble the combined tree and walk it into rows.
+     // Completed rows fold on idle (tree-aware, above); subagent groups then
+     // anchor into the pruned copy.
+@@ -592,7 +639,7 @@
+     const rows = walkTree(combined, [], { mainCount: 0, merged: mergedRunning }, []);
+     return (_jsxs(Box, { flexDirection: "column", paddingLeft: 2, paddingRight: 2, children: [goal !== undefined && (_jsxs(Box, { flexDirection: "column", marginBottom: showTodoSection ? 1 : 0, children: [_jsxs(Box, { flexDirection: "row", width: "100%", children: [_jsx(Text, { color: "suggestion", children: "�� " }), _jsx(Box, { flexGrow: 1, flexShrink: 1, children: effectEnabled('headerTextGradient')
+                         ? _jsx(Text, { bold: true, wrap: "truncate", children: gradientText(String(goal.objective), now, gtpParseRGB(getTheme(glThemeName).suggestion) ?? { r: 133, g: 150, b: 190 }, gtpParseRGB(getTheme(glThemeName).claudeShimmer) ?? { r: 171, g: 194, b: 236 }, 2400) })
+-                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), _jsxs(Text, { dimColor: true, children: ["✓ "] }), _jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime }), (subagentRowsOn || cardsMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " agents ", liveAgents.length] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · jobs ", liveJobs.length] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), !cardsMode && effectiveView === 'fold' && next !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { dimColor: true, wrap: "truncate", children: ["→ ○ ", next.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4) }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
++                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), _jsxs(Text, { dimColor: true, children: ["✓ "] }), _jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime }), (subagentRowsOn || cardsMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " agents ", liveAgents.length] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · jobs ", liveJobs.length] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4) }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
+                 // dsh-overrides 14: one flat row list from the tree walk.
+                 // Main rows keep the patch-13 look (dim branches, ● ○ ✓);
+                 // subagent rows are mist-rose with ◐ (works) / ○ (waits for
+
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -523,7 +523,15 @@
+     // on-disk config is never touched by the cycle.
+     const cycleGoalTodoView = () => {
+         const rows = channel.statusBar?.subagentRows;
+-        const next = nextViewMode(currentViewMode(todoCollapsed, rows), rows);
++        const visible = currentViewMode(todoCollapsed, rows);
++        // dsh-overrides TG.15.1: the panel derives its view from the same two
++        // flags plus a forced-cards rule (no todos + live subagents). When that
++        // rule is active the "todos" step is invisible, so the cycle would show
++        // cards twice; advance the forced view straight to fold instead.
++        const noTodos = (channel.todos ?? []).length === 0;
++        const liveSubagents = (channel.subagents ?? []).some(agent => agent.status === 'running' || agent.status === 'starting');
++        const forcedCards = noTodos && liveSubagents && rows !== false && !todoCollapsed;
++        const next = forcedCards ? 'fold' : nextViewMode(visible, rows);
+         const flags = viewModeFlags(next);
+         setTodoCollapsed(flags.todoCollapsed);
+         if (flags.subagentRows !== undefined && rows !== flags.subagentRows)

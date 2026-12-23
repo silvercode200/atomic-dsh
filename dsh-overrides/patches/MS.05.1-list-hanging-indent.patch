@@ -1,0 +1,168 @@
+# Goal:      Markdown-списки рендерятся пред-перенесёнными строками с висячим
+#            отступом. Продолжение пункта встаёт ровно под текстом первой
+#            строки (indent + stringWidth(marker)), а не под маркером; длинный
+#            токен переносится по границе слова (wrapAnsi hard:false), обрубок
+#            появляется только для сверхдлинного безпробельного токена.
+#            Было: тело списка клеилось в одну ANSI-строку — ink начинает
+#            перенос в НУЛЕВОЙ колонке бокса, поэтому вторая визуальная строка
+#            пункта уезжала к левому краю, а `wrapAnsi(hard)` резал длинный
+#            токен по клетке.
+# Family:    MS.05
+# Status:    live
+# Files:     lib/types/components/Markdown.js, lib/types/cc/markdown.js
+# Marker:    DSH-LIST-HANGING-INDENT
+# Evidence:  юзер Image #8 (2026-11-03): «верстка текста неаккуратная» —
+#            нумерованный список, вторая строка пункта не выровнена под
+#            текстом; длинные токены (deposit_bonus_aspected_2, bonus_pct_3,
+#            пути, «страниц») переносятся с обрубками (ypes, ected.).
+#            RED (headless, 86 кол, pristine): continuation пункта стартует на
+#            колонке 2, ожидается 5 (под текстом после `● 1. `).
+#            GREEN (после патча): continuation на колонке 5; обрубков нет,
+#            длинный путь переносится целиком.
+# Upstream:  not-applicable
+# Added:     2026-11-03
+
+
+--- a/lib/types/cc/markdown.js
++++ b/lib/types/cc/markdown.js
+@@ -375,7 +375,7 @@
+  * Ordered-list marker for a given nesting depth: decimal at depth 1,
+  * letters at depth 2, roman numerals at depth 3, decimal beyond.
+  */
+-function formatListMarker(listDepth, ordinal) {
++export function formatListMarker(listDepth, ordinal) {
+     switch (listDepth) {
+         case 2:
+             return toAlphaIndex(ordinal);
+--- a/lib/types/components/Markdown.js
++++ b/lib/types/components/Markdown.js
+@@ -1,8 +1,10 @@
+ import { jsx as _jsx } from "react/jsx-runtime";
+ import React from 'react';
+ import { marked } from 'marked';
+-import { Box, Text } from '../ui.js';
+-import { configureMarked, formatToken, stripPromptXMLTags } from '../cc/markdown.js';
++import { Box, Text, useTerminalSize } from '../ui.js';
++import { configureMarked, formatListMarker, formatToken, stripPromptXMLTags } from '../cc/markdown.js';
++import { stringWidth } from '../ink/stringWidth.js';
++import { wrapAnsi } from '../ink/wrapAnsi.js';
+ import { getCliHighlightPromise } from '../cc/cliHighlight.js';
+ import { MarkdownTable } from './MarkdownTable.js';
+ // ---- token 缓存 ----
+@@ -16,6 +18,14 @@
+ // 500MB）。这里用字符预算限制保留量，超长内容干脆不缓存（重挂载时
+ // 重跑 lexer，极少发生且远比常驻便宜）。
+ const TOKEN_CACHE_CAPACITY = 200;
++/**
++ * dsh-overrides IL.09.1: гуттер сообщения (`● ` = 2 кол) плюс запас на край
++ * ScrollBox и скроллбар. Список пред-переносится в ширину терминала минус
++ * это значение — как MarkdownTable (SAFETY_MARGIN=4) и UserPromptMessage.
++ * Запас консервативен: недобор колонки безопаснее переполнения (перенос
++ * строки вниз, «рваный» правый край).
++ */
++const LIST_GUTTER_SAFETY = 6;
+ const TOKEN_CACHE_CHAR_BUDGET = 200_000;
+ const TOKEN_CACHE_MAX_SOURCE_LENGTH = 20_000;
+ const tokenCache = new Map();
+@@ -72,10 +82,10 @@
+     return tokens;
+ }
+ /**
+- * 把 lexer 产出的 token 列表转成 React 节点序列：table 独立渲染，
++ * 把 lexer 产出的 token 列表转成 React 节点序列：table 和 list 独立渲染，
+  * 其余 token 的 ANSI 文本先累积拼接，再统一包成 Text（去除首尾空白）。
+  */
+-function renderTokensToNodes(tokens, highlight, dimColor) {
++function renderTokensToNodes(tokens, highlight, dimColor, avail) {
+     const nodes = [];
+     let ansiText = '';
+     const flushAnsiText = () => {
+@@ -89,6 +99,10 @@
+             flushAnsiText();
+             nodes.push(_jsx(MarkdownTable, { token: token, highlight: highlight }, nodes.length));
+         }
++        else if (token.type === 'list') {
++            flushAnsiText();
++            nodes.push(...renderListLines(token, highlight, dimColor, 1, avail, `l${nodes.length}`));
++        }
+         else {
+             ansiText += formatToken(token, 0, null, null, highlight);
+         }
+@@ -97,6 +111,55 @@
+     return nodes;
+ }
+ /**
++ * DSH-LIST-HANGING-INDENT (dsh-overrides MS.05.1): список рендерится
++ * пред-перенесёнными строками с висячим отступом, а не одной ANSI-строкой
++ * (и не flexbox-колонками).
++ *
++ * Дефект верстки (юзер Image #8): вторая визуальная строка пункта уезжала под
++ * маркер (к левому краю), а длинный токен резался с обрубком. Причина — ink
++ * начинает перенос текста в НУЛЕВОЙ колонке бокса, поэтому продолжение пункта
++ * не могло встать под текстом первой строки; `wrapAnsi(hard)` резал длинный
++ * токен по клетке. Эталон решения — components/messages/UserPromptMessage.js:
++ * каждая логическая строка = отдельный `<Text wrap="truncate-end">` с явным
++ * префиксом, ink больше не переносит (иначе вернул бы продолжение в колонку 0).
++ *
++ * Тело пункта переносится по словам (`wrapAnsi`, `hard:false`) в ширину,
++ * оставшуюся после префикса `indent + markerWidth`; первая строка пункта
++ * несёт `indent + "<marker> "`, продолжение — `indent + " ".repeat(markerWidth)`.
++ * `hard:true` не задаётся: аварийный разрез остаётся за ink для сверхдлинных
++ * безпробельных токенов, ширина которых превышает bodyWidth.
++ * Маркер по depth: 1 → `1.`, 2 → `a.`, 3 → `i.`; ширина — stringWidth, не .length.
++ */
++function renderListLines(token, highlight, dimColor, depth, avail, keyPrefix) {
++    const start = typeof token.start === 'number' ? token.start : 1;
++    const levelPad = '  '.repeat(depth - 1);
++    const nodes = [];
++    token.items.forEach((item, index) => {
++        const marker = token.ordered
++            ? `${formatListMarker(depth, start + index)}.`
++            : '-';
++        const markerWidth = stringWidth(marker) + 1; // маркер + пробел
++        const bodyWidth = Math.max(8, avail - levelPad.length - markerWidth);
++        const bodyText = (item.tokens ?? [])
++            .filter(child => child.type !== 'list')
++            .map(child => formatToken(child, 0, null, null, highlight))
++            .join('');
++        const lines = wrapAnsi(bodyText, bodyWidth, { hard: false, trim: false, wordWrap: true }).split('\n');
++        const pad = `${levelPad}${' '.repeat(markerWidth)}`;
++        lines.forEach((line, lineIndex) => {
++            const prefix = lineIndex === 0 ? `${levelPad}${marker} ` : pad;
++            nodes.push(_jsx(Text, { dimColor: dimColor, wrap: 'truncate-end', children: prefix + line }, `${keyPrefix}-${index}-${lineIndex}`));
++        });
++        // Вложенные списки идут после тела пункта, на уровень глубже.
++        for (const child of (item.tokens ?? [])) {
++            if (child.type === 'list') {
++                nodes.push(...renderListLines(child, highlight, dimColor, depth + 1, avail, `${keyPrefix}-${index}`));
++            }
++        }
++    });
++    return nodes;
++}
++/**
+  * 混合渲染 Markdown 内容：表格用带边框的 flexbox 组件，其余内容由
+  * formatToken 生成 ANSI 字符串放入 Text。高亮对象异步就绪后自动刷新。
+  *
+@@ -109,6 +172,7 @@
+  */
+ function MarkdownImpl({ children, dimColor = false, cacheTokens = true }) {
+     const [highlight, setHighlight] = React.useState(null);
++    const { columns } = useTerminalSize();
+     React.useEffect(() => {
+         let mounted = true;
+         void getCliHighlightPromise().then((loaded) => {
+@@ -122,8 +186,11 @@
+     configureMarked();
+     const renderedNodes = React.useMemo(() => {
+         const source = stripPromptXMLTags(children);
+-        return renderTokensToNodes(lexWithCache(source, cacheTokens), highlight, dimColor);
+-    }, [children, dimColor, highlight, cacheTokens]);
++        // Пред-перенос тела списка идёт в ширину терминала минус гуттер
++        // сообщения (`● `) и запас на край ScrollBox — как MarkdownTable.
++        const avail = Math.max(8, columns - LIST_GUTTER_SAFETY);
++        return renderTokensToNodes(lexWithCache(source, cacheTokens), highlight, dimColor, avail);
++    }, [children, dimColor, highlight, cacheTokens, columns]);
+     return (_jsx(Box, { flexDirection: "column", gap: 1, children: renderedNodes }));
+ }
+ /**

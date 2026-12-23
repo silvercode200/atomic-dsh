@@ -1,0 +1,33 @@
+# Goal:      CH.07.4 — в ленте транскрипта карточка субагента рисуется ТОЛЬКО
+#            когда агент завершился (completed/failed/cancelled). Живой
+#            субагент представлен строкой в полосе над инпутом, поэтому
+#            второй карточки в ленте нет: один агент — одно представление
+#            (юзер видел одного агента дважды, на двух языках).
+# Family:    CH.07
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js
+# Marker:    DSH-FEED-AGENT-DEDUPE
+# Evidence:  node --test tests/feed-agent-dedupe.test.mjs → 0 fail; спека
+#            .claude/handoff/20261102/SPEC-LAYOUT-BATCH2.md раздел A (A1/A2).
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-LAYOUT-BOTTOM-20261102, батч-2)
+
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -1199,6 +1199,16 @@
+         for (const sub of snapshot) {
+             let row = subagentRowsByAgentId.get(sub.agentId);
+             if (!row) {
++                // dsh-overrides CH.07.4 — DSH-SUBAGENT-VIEW-CYCLE: a LIVE
++                // subagent is already on screen as the strip row above the
++                // input; the transcript keeps ONE card per subagent, and only
++                // once the run SETTLES. While live there is no feed row at all,
++                // so the same agent is never drawn twice (the user saw the same
++                // delegation on two surfaces, in two languages, at once). The
++                // settled row is what the transcript keeps as history.
++                // DSH-FEED-AGENT-DEDUPE (dsh-overrides CH.07.4).
++                if (sub.status === 'running' || sub.status === 'starting')
++                    continue;
+                 // New subagent: insert a new ChatRow after the last user or assistant message
+                 row = {
+                     id: nextRowId++,

@@ -1,0 +1,57 @@
+# Goal:      Short transcripts stay bottom-anchored. In the sticky (follow-bottom)
+#            branch the mount window can keep start > 0 while the WHOLE row
+#            total fits the viewport; the topPad spacer (:1010) is then a real
+#            Yoga child that grows the content past the viewport, flex-end
+#            loses its slack and rows migrate down under an empty band
+#            (user-visible "content fills top-down instead of bottom-up").
+#            Fix: when the content fits, reset start = 0 so topPad = 0 and the
+#            flex-end anchor always has slack. Fit test compares fresh content
+#            estimates (base + rows-space total, and the renderer's last-paint
+#            scrollHeight) against the viewport with Math.max (only force when
+#            BOTH say it fits) -> long transcripts keep virtualization.
+#            Non-sticky (user scrolled up) and long content are untouched.
+# Family:    MS.03
+# Status:    live
+# Files:     lib/types/components/MessageList.js
+# Evidence:  geometry trace pid 4026402, pty 29x67 — 66 frames with
+#            scrollHeight <= innerHeight (short content, maxScroll = 0); the
+#            only thing holding the bottom anchor there was Chat.js:3521 root
+#            flex-end + ScrollBox.js:320 content flex-end; a non-zero topPad
+#            spacer (MessageList.js:1010) voids that slack.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+# Marker:    DSH-SHORT-CONTENT-ANCHOR
+
+--- a/lib/types/components/MessageList.js
++++ b/lib/types/components/MessageList.js
+@@ -627,6 +627,30 @@
+                 break;
+             }
+         }
++        // DSH-SHORT-CONTENT-ANCHOR: a fully-fitting transcript must stay
++        // bottom-anchored. When start > 0 the topPad spacer (:1010) is a REAL
++        // Yoga child: it makes the content taller than the viewport even
++        // though every visible row fits, flex-end loses its slack, and the
++        // rows migrate down under an empty band (user-visible "content fills
++        // top-down"). The floor-walk above can keep start > 0 when the row
++        // heights it walks with (heightOf: cached/kindAvg, DEFAULT_ROW_HEIGHT
++        // for never-measured rows) overstate the REAL painted extent, which
++        // is exactly the short-transcript streaming state (66 geometry frames
++        // with scrollHeight <= innerHeight).
++        // Fit test uses fresh-ish estimates of the CONTENT height in
++        // content-space (base + rows-space total, and the renderer's
++        // last-paint scrollHeight), compared against the viewport. Math.max
++        // keeps the check conservative: if EITHER estimate says the content
++        // is taller than the viewport we leave the virtualized window alone,
++        // so long transcripts are never fully mounted by mistake. base is
++        // included because offsets/total are rows-space while the viewport is
++        // content-space (header + list), and dropping it would de-virtualize
++        // content that overflows by less than one header.
++        const scrollHeightPainted = scrollHandle ? scrollHandle.getScrollHeight() : 0;
++        const contentHeightEstimate = Math.max(base + total, scrollHeightPainted);
++        const forceStart = contentHeightEstimate <= viewport;
++        if (forceStart)
++            start = 0;
+         // Expansion hold — AFTER the extension so it tracks the FINAL window:
+         // never tighten past a widen until a frame with that layout has been
+         // flushed (getTerminalFlushTick advanced since the widen). A mount

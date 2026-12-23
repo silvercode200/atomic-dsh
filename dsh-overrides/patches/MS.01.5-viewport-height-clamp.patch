@@ -1,0 +1,133 @@
+# Goal:      F1 — детерминированный chrome_rows: viewport-height hysteresis
+#            (TG-DSH-FIX-HIGH-20261222). Residual trace 2026-10-18: 58/11502
+#            кадров viewport=47 (chrome_rows=7) на 82 cols × 54 termRows;
+#            footer re-measure (+1) в React commit отдаёт ScrollBox 47 строк.
+#            P80 (MS.01.4) клампит только scrollHeight; innerHeight и
+#            scrollViewportHeight (render-node-to-output.js:644/752) не были
+#            clamped. Патч добавляет чистую clampViewportHeight(state, raw,
+#            geometry, generation) + noteLayoutPass(cols, rows) (ink.js после
+#            calculateLayout): ±1 удерживается (stable), |delta|>=2 и смена
+#            geometry применяются сразу; устойчивый ±1 подтверждается на
+#            следующем layout pass (repaint-кадры того же layout не
+#            подтверждают). Stable хранит исходное yoga-значение (без
+#            feedback). P80 не тронут (ортогональные поля _viewportClamp /
+#            _sawClamp). chrome_rows = termRows − viewport не прыгает 6→7.
+# Family:    MS.01
+# Status:    live
+# Files:     lib/types/ink/render-node-to-output.js,
+#            lib/types/ink/ink.js
+# Marker:    DSH-P81-VIEWPORT-CLAMP
+# Require:   lib/types/ink/render-node-to-output.js :: export function clampViewportHeight(state, rawHeight, geometry, generation)
+# Require:   lib/types/ink/render-node-to-output.js :: export function noteLayoutPass(columns, rows)
+# Require:   lib/types/ink/ink.js :: noteLayoutPass(this.terminalColumns, this.terminalRows)
+# Evidence:  node --test tests/viewport-height-clamp.test.mjs → 0 fail (RED до
+#            патча: функций нет; GREEN: transient 47 держится 48, |delta|>=2
+#            сразу, geometry сброс, подтверждение на новом layout pass;
+#            chrome_rows=6 на серии 48↔47); geometry_fuzz GREEN в golden;
+#            apply failed=0; lint FAIL:0; series PASS
+# Upstream:  not-applicable
+# Added:     2026-12-22
+--- a/lib/types/ink/render-node-to-output.js
++++ b/lib/types/ink/render-node-to-output.js
+@@ -83,6 +83,57 @@
+ }
+ let followScrolls = [];
+ let viewportResizes = [];
++// DSH-P81-VIEWPORT-CLAMP (MS.01.5): layout-pass generation. ink.js bumps it
++// after every React-commit calculateLayout so the viewport hysteresis can
++// tell a repaint of the same layout (animation / scroll-drain frames) from
++// a fresh layout pass (a real footer/content height change).
++let layoutGeneration = 0;
++let layoutGeometry = '';
++/**
++ * Record a completed layout pass (called by ink.js right after
++ * calculateLayout). Bumps the generation and stores the terminal geometry
++ * so a resize resets the viewport hysteresis.
++ * @param {number} columns - terminal columns of the layout pass.
++ * @param {number} rows - terminal rows of the layout pass.
++ */
++export function noteLayoutPass(columns, rows) {
++    layoutGeneration += 1;
++    layoutGeometry = `${columns}x${rows}`;
++}
++/**
++ * Pure hysteresis for the scroll viewport height (P80 mirrored onto
++ * innerHeight). Holds the stable height across ±1 layout noise, adopts
++ * |delta| >= 2 or a geometry change immediately, and confirms a persistent
++ * ±1 only on a later layout pass (same-generation repaints never confirm).
++ * @param {{stable:number,cand:number,candGen:number,geometry:string}|undefined} state - previous hysteresis state.
++ * @param {number} rawHeight - innerHeight of the current layout pass.
++ * @param {string} geometry - terminal geometry signature (`${cols}x${rows}`).
++ * @param {number} generation - layout-pass counter.
++ * @returns {{height:number,state:object}} effective viewport height + next state.
++ */
++export function clampViewportHeight(state, rawHeight, geometry, generation) {
++    const adopt = (height) => ({
++        height,
++        state: { stable: height, cand: height, candGen: generation, geometry },
++    });
++    if (state === undefined || state.geometry !== geometry)
++        return adopt(rawHeight);
++    if (rawHeight === state.stable)
++        return adopt(rawHeight);
++    if (Math.abs(rawHeight - state.stable) >= 2)
++        return adopt(rawHeight);
++    if (rawHeight === state.cand && generation !== state.candGen)
++        return adopt(rawHeight);
++    return {
++        height: state.stable,
++        state: {
++            stable: state.stable,
++            cand: rawHeight,
++            candGen: rawHeight === state.cand ? state.candGen : generation,
++            geometry,
++        },
++    };
++}
+ /**
+  * Classify a viewport edge change without consulting scroll state. A valid
+  * same-height range whose two edges move by the same non-zero amount is a
+@@ -641,10 +692,21 @@
+                 // rendered with its Y translated by -scrollTop; its children are
+                 // culled against the visible window.
+                 const padTop = yogaNode.getComputedPadding(LayoutEdge.Top);
+-                const innerHeight = Math.max(0, (y2 ?? y + height) -
++                let innerHeight = Math.max(0, (y2 ?? y + height) -
+                     (y1 ?? y) -
+                     padTop -
+                     yogaNode.getComputedPadding(LayoutEdge.Bottom));
++                // DSH-P81-VIEWPORT-CLAMP (MS.01.5): innerHeight/scrollViewportHeight
++                // were the only scroll bounds not clamped: a footer re-measure in
++                // flight (measure/react-commit) gives the ScrollBox one row less
++                // → chrome_rows 6→7 and the bottom jumps. P80 clamps scrollHeight
++                // only. Mirror its hysteresis on the viewport height: hold across
++                // ±1 layout noise, adopt |delta|>=2 or a geometry change at once,
++                // confirm a persistent ±1 on a later layout pass. State stores the
++                // original value — no feedback.
++                const _vpClamp = clampViewportHeight(node._viewportClamp, innerHeight, layoutGeometry, layoutGeneration);
++                node._viewportClamp = _vpClamp.state;
++                innerHeight = _vpClamp.height;
+                 const content = node.childNodes.find(c => c.yogaNode);
+                 const contentYoga = content?.yogaNode;
+                 // scrollHeight is the intrinsic height of the content wrapper.
+--- a/lib/types/ink/ink.js
++++ b/lib/types/ink/ink.js
+@@ -29,7 +29,7 @@
+ import { optimize } from './optimizer.js';
+ import Output from './output.js';
+ import reconciler, { dispatcher, getLastCommitMs, getLastYogaMs, isDebugRepaintsEnabled, recordYogaMs, resetProfileCounters } from './reconciler.js';
+-import renderNodeToOutput, { consumeFollowScroll, consumeViewportResizes, didLayoutShift } from './render-node-to-output.js';
++import renderNodeToOutput, { consumeFollowScroll, consumeViewportResizes, didLayoutShift, noteLayoutPass } from './render-node-to-output.js';
+ import { applyPositionedHighlight, scanPositions } from './render-to-screen.js';
+ import createRenderer from './renderer.js';
+ import { CharPool, cellAt, createScreen, HyperlinkPool, isEmptyCellAt, migrateScreenPools, StylePool } from './screen.js';
+@@ -299,6 +299,9 @@
+                 const t0 = performance.now();
+                 this.rootNode.yogaNode.setWidth(this.terminalColumns);
+                 this.rootNode.yogaNode.calculateLayout(this.terminalColumns);
++                // DSH-P81-VIEWPORT-CLAMP (MS.01.5): a fresh layout pass — the
++                // viewport hysteresis confirms a persistent ±1 on this pass.
++                noteLayoutPass(this.terminalColumns, this.terminalRows);
+                 const ms = performance.now() - t0;
+                 recordYogaMs(ms);
+                 const c = getYogaCounters();

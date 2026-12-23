@@ -1,0 +1,229 @@
+# Goal:      Полный цикл вида панели субагентов todos → cards → mixed → fold на
+#            ЛЮБОМ состоянии БЕЗ правок Chat.js (домен A). Корень Ф4: Chat
+#            (`cycleGoalTodoView`) пишет только todoCollapsed+subagentRows и
+#            НЕ трогает channel.statusBar.subagentView (авторитетный для
+#            рендера после CH.07.3), а currentViewMode выводила вид из двух
+#            булевых и НИКОГДА не отдавала 'mixed' — четыре состояния в них не
+#            помещаются. Итог: ctrl+q «не меняет содержимое» (симптом владельца).
+#            Фикс целиком в subagentViewMode.js:
+#            (1) currentViewMode получает 3-й опц. аргумент subagentView (валидный
+#            развёрнутый вид выигрывает — mixed становится представимым);
+#            (2) модульная память `cycleView`: viewModeFlags() (его Chat зовёт на
+#            пути записи) запоминает выбранный вид, а currentViewMode()/
+#            viewModeFromSettings() читают его. Так цикл работает сквозь
+#            двух-булевы записи Chat'а, а рендер следует за циклом, не ожидая
+#            persist'а subagentView. Без нажатий память пуста → прежнее поведение
+#            (настройка → legacy-флаги).
+#            (3) БЕЗОПАСНОСТЬ ВЫБОРА /settings (CRITICAL ревью): hub (домен B)
+#            пишет statusBar.subagentView путём, который память не трогает, а
+#            цикл ctrl+q subagentView НЕ пишет никогда. Значит любое изменение
+#            наблюдённого subagentView = внешний выбор юзера → observeExternalSetting()
+#            сбрасывает stale-память, и явная настройка побеждает (иначе выбор в
+#            /settings молча игнорировался бы после нажатия ctrl+q).
+#            (4) чистый flagsForMode(mode) отделён от viewModeFlags(mode):
+#            read-only probe (cycleViewMode) НЕ должен иметь side-effect на память.
+# Family:    CH.07
+# Status:    live
+# Files:     lib/types/components/Chat/subagentViewMode.js
+# Marker:    DSH-VIEW-CYCLE-MIXED
+# Evidence:  node --test tests/subagent-view-cycle.test.mjs → 0 fail (23 теста:
+#            цикл todos→cards→mixed→fold сквозь смоделированный handler Chat'а
+#            (вкл. forced-cards-ветку TG.15.1): 2-арг currentViewMode +
+#            viewModeFlags + viewModeFromSettings на каждом шаге; все 4 вида;
+#            отдельный блок на CRITICAL — hub-выбор после ctrl+q побеждает
+#            stale-память); спека
+#            .claude/handoff/20261103/SPEC-KEYMAP-CYRILLIC.md (Ф4).
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-REPLAN-20261103, node C)
+
+--- a/lib/types/components/Chat/subagentViewMode.js
++++ b/lib/types/components/Chat/subagentViewMode.js
+@@ -28,6 +28,67 @@
+ export const UNFOLDED_VIEW_MODES = Object.freeze(['todos', 'cards', 'mixed']);
+ 
+ /**
++ * The view the ctrl+q cycle last selected (dsh-overrides CH.07.7).
++ *
++ * WHY module state: Chat's `cycleGoalTodoView` (domain A) writes only
++ * `todoCollapsed` + `subagentRows` back to the channel — it cannot persist
++ * `subagentView`, and four views do not fit in those two booleans. So the
++ * module remembers the view the cycle landed on, and both the next step
++ * ({@link currentViewMode}) and the render lookup ({@link viewModeFromSettings})
++ * consult it.
++ *
++ * EXTERNAL-PICK SAFETY: the /settings hub (domain B) writes
++ * `statusBar.subagentView` through a path that cannot touch this module. The
++ * ctrl+q cycle, by contrast, never changes `statusBar.subagentView` (Chat
++ * applies only `todoCollapsed` + `subagentRows`). So ANY change of the observed
++ * `subagentView` means the user picked a view outside the cycle — the memory is
++ * then stale and is dropped (see {@link observeExternalSetting}), letting the
++ * explicit setting win. Without this a hub pick after a ctrl+q press would be
++ * silently ignored.
++ */
++let cycleView = undefined;
++
++/**
++ * The `statusBar.subagentView` value observed at the previous read, or
++ * undefined before any setting has been seen. Used to detect a hub pick: the
++ * cycle never writes `subagentView`, so a change here is external.
++ */
++let lastSeenSubagentView = undefined;
++
++/** Test seam: forget the remembered cycle view and the observed setting. */
++export function resetViewCycle() {
++    cycleView = undefined;
++    lastSeenSubagentView = undefined;
++}
++
++/**
++ * The view the ctrl+q cycle last selected, if any.
++ *
++ * @returns {'todos'|'cards'|'mixed'|'fold'|undefined} Remembered view or undefined.
++ */
++function rememberedCycleView() {
++    return cycleView;
++}
++
++/**
++ * Observe `statusBar.subagentView` and drop the cycle memory if the setting
++ * changed under us (a /settings pick — the cycle never writes this field).
++ *
++ * Only a DEFINED value is compared: the cycle's own 2-arg read passes no
++ * `subagentView`, and that must not count as a change. The first observation
++ * seeds the baseline without clearing.
++ *
++ * @param {string|undefined} subagentView - The setting as seen this read.
++ */
++function observeExternalSetting(subagentView) {
++    if (subagentView === undefined)
++        return;
++    if (cycleView !== undefined && subagentView !== lastSeenSubagentView)
++        cycleView = undefined;
++    lastSeenSubagentView = subagentView;
++}
++
++/**
+  * Normalize an arbitrary value into a valid view id, or `undefined`.
+  *
+  * @param {unknown} value - Candidate view id.
+@@ -45,11 +106,22 @@
+  * @param {boolean} todoCollapsed - Chat's fold state.
+  * @param {boolean|undefined} statusBarSubagentRows - `statusBar.subagentRows`;
+  *   `false` means the compact cards strip (anything else = the todo tree).
+- * @returns {'todos'|'cards'|'fold'} The visible view.
++ * @param {string} [subagentView] - `statusBar.subagentView` (the /settings and
++ *   ctrl+q preference). When it names a valid UNFOLDED view it wins over the
++ *   legacy `subagentRows` pair — this is what makes `mixed` representable, as
++ *   the two booleans alone cannot encode four states. dsh-overrides CH.07.7.
++ * @returns {'todos'|'cards'|'mixed'|'fold'} The visible view.
+  */
+-export function currentViewMode(todoCollapsed, statusBarSubagentRows) {
++export function currentViewMode(todoCollapsed, statusBarSubagentRows, subagentView) {
+     if (todoCollapsed === true)
+         return 'fold';
++    observeExternalSetting(subagentView);
++    const remembered = rememberedCycleView();
++    if (remembered === 'todos' || remembered === 'cards' || remembered === 'mixed')
++        return remembered;
++    const preferred = normalizeViewMode(subagentView);
++    if (preferred === 'todos' || preferred === 'cards' || preferred === 'mixed')
++        return preferred;
+     return statusBarSubagentRows === false ? 'cards' : 'todos';
+ }
+ 
+@@ -75,16 +147,66 @@
+ }
+ 
+ /**
++ * One pure step of the ctrl+q cycle: read the CURRENT view, advance it, and
++ * return both the successor and the flag writes that realize it.
++ *
++ * This is the authoritative entry point Chat's `cycleGoalTodoView` should call
++ * (dsh-overrides CH.07.7): it reads `statusBar.subagentView` first, so a panel
++ * sitting in `mixed` advances to `fold` instead of jumping back to `todos`.
++ * Reading the view through only `todoCollapsed`/`subagentRows` lost the fourth
++ * state — the two booleans cannot tell `mixed` from `todos`.
++ *
++ * @param {{subagentView?: string, subagentRows?: boolean}|undefined} statusBar
++ *   The live `channel.statusBar` snapshot.
++ * @param {boolean} todoCollapsed - Chat's fold state.
++ * @returns {{mode: 'todos'|'cards'|'mixed'|'fold', next: 'todos'|'cards'|'mixed'|'fold', flags: {todoCollapsed: boolean, subagentView?: string, subagentRows?: boolean}}}
++ *   The current view, the next view and its realizing flag writes.
++ */
++// DSH-VIEW-CYCLE-MIXED (dsh-overrides CH.07.7): the authoritative cycle step.
++export function cycleViewMode(statusBar, todoCollapsed) {
++    const rows = statusBar?.subagentRows;
++    const mode = currentViewMode(todoCollapsed, rows, statusBar?.subagentView);
++    // fold → the first unfolded view; the unfolded trio walks the full order.
++    const next = nextViewMode(mode === 'fold' ? 'fold' : mode, rows);
++    // NOTE: flagsForMode (not viewModeFlags) — reading the cycle step must NOT
++    // record the successor into memory, or a probe call would advance the cycle
++    // on its own and the next real press would skip a view.
++    return { mode, next, flags: flagsForMode(next) };
++}
++
++/**
+  * The flag writes that realize a view. The unfolded trio writes
+  * `subagentView` (the authoritative setting) AND the legacy pair so both the
+  * picker and the older readers stay consistent. `fold` only writes
+  * `todoCollapsed`: folding must not rewrite the view preference the user
+  * picked.
+  *
++ * dsh-overrides CH.07.7: this is also where the ctrl+q cycle records the view
++ * it landed on (see {@link cycleViewMode} / {@link rememberedCycleView}).
++ * Chat's handler calls `viewModeFlags(next)` on the write path and persists
++ * only `subagentRows`, so this side-effect is what keeps the four-state cycle
++ * usable through Chat's two-boolean writes. Callers that only WANT the flags
++ * (the /settings hub, tests) are unaffected: the flags themselves are pure.
++ *
+  * @param {'todos'|'cards'|'mixed'|'fold'} mode - Target view.
+  * @returns {{todoCollapsed: boolean, subagentView?: string, subagentRows?: boolean}} Writes.
+  */
+ export function viewModeFlags(mode) {
++    cycleView = normalizeViewMode(mode);
++    return flagsForMode(mode);
++}
++
++/**
++ * The flag writes for a view, WITHOUT recording it in the cycle memory.
++ *
++ * Split from {@link viewModeFlags} so a read-only probe (the {@link cycleViewMode}
++ * step that only wants to know the next flags) does not advance the remembered
++ * view as a side-effect.
++ *
++ * @param {'todos'|'cards'|'mixed'|'fold'} mode - Target view.
++ * @returns {{todoCollapsed: boolean, subagentView?: string, subagentRows?: boolean}} Writes.
++ */
++function flagsForMode(mode) {
+     if (mode === 'fold')
+         return { todoCollapsed: true };
+     if (mode === 'cards')
+@@ -113,13 +235,28 @@
+  * When both exist the setting wins for the unfolded views, `fold` still wins
+  * overall.
+  *
++ * dsh-overrides CH.07.7: the ctrl+q cycle's remembered view (see
++ * {@link viewModeFlags}) wins over `subagentView` — Chat's cycle handler can
++ * only write `subagentRows`, so without this the render would keep reading a
++ * stale `subagentView` and the screen would never change (the owner's
++ * symptom). With no cycle press yet the remembered view is undefined and this
++ * behaves exactly as before (setting first, then the legacy flags).
++ *
++ * A /settings pick (the only path that changes `subagentView`) clears the
++ * memory first (see {@link observeExternalSetting}), so an explicit user choice
++ * always wins over a stale cycle press.
++ *
+  * @param {{subagentView?: string, subagentRows?: boolean}} statusBar - Settings.
+  * @param {boolean} todoCollapsed - Chat's fold state.
+  * @returns {'todos'|'cards'|'mixed'|'fold'} The resolved view.
+  */
+ export function viewModeFromSettings(statusBar, todoCollapsed) {
++    observeExternalSetting(statusBar?.subagentView);
++    const remembered = rememberedCycleView();
+     if (todoCollapsed === true)
+         return 'fold';
++    if (remembered === 'todos' || remembered === 'cards' || remembered === 'mixed')
++        return remembered;
+     const preferred = normalizeViewMode(statusBar?.subagentView);
+     if (preferred === 'cards' || preferred === 'mixed' || preferred === 'todos')
+         return preferred;

@@ -1,0 +1,195 @@
+{
+  "status": "pass",
+  "reason_code": "program_completed",
+  "program": {
+    "program": "dsh_video_record",
+    "status": "pass",
+    "total_duration_ms": 30640,
+    "steps": [
+      {
+        "id": "step_0",
+        "type": "run",
+        "status": "pass",
+        "output": "47 50",
+        "duration_ms": 6404
+      },
+      {
+        "id": "step_1",
+        "type": "run",
+        "status": "pass",
+        "duration_ms": 5064
+      },
+      {
+        "id": "step_2",
+        "type": "run",
+        "status": "pass",
+        "output": "recording started: /tmp/dsh-video-[REDACTED-PHONE]/rec/reports/recordings/dsh144_tools_20261223f"
+      },
+      {
+        "id": "step_3",
+        "type": "send_line",
+        "status": "pass",
+        "message": "sent: dsh --profile dsh-tui && echo \"DSH_EX\"\"ITED_OK\" || echo \"DSH_EX\"\"ITED_FAIL\"",
+        "duration_ms": 345
+      },
+      {
+        "id": "step_4",
+        "type": "wait_for",
+        "status": "pass",
+        "output": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n✦ dsh-TUI  v0.10.0-beta.4+p144\n█▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀ █   █\n█   █ █     █     █   █ █     █     █     █ █\n█   █ █▀▀▀  █▀▀▀  █▄▄▄▀  ▀▀▀▄ █▀▀▀  █▀▀▀  ██\n█   █ █     █     █         █ █     █     █ █\n█▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █     █▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █   █\n█   █  ▄▀▄  █▀▀▀▄ █   █ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀\n█   █ █   █ █   █ ██  █ █     █     █\n█▀▀▀█ █▀▀▀█ █▄▄▄▀ █ █ █ █▀▀▀   ▀▀▀▄  ▀▀▀▄\n█   █ █   █ █ █   █  ██ █         █     █\n█   █ █   █ █   █ █   █ █▄▄▄▄ █▄▄▄▀ █▄▄▄▀\nfake-sonnet · Max effort\n/tmp/dsh-video-[REDACTED-PHONE]/rec\nTip: /context lists the loaded context in detail …\n\n  Explore the uncharted!\n\n\n ▶ （Ctrl+P to expand） Context loaded · System …\n┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐\n❯                                                ⛶\n└┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘\n  ✦ fake-sonnet  ❯  rec  max\n",
+        "message": "found: dsh-TUI",
+        "duration_ms": 2672
+      },
+      {
+        "id": "step_5",
+        "type": "sleep",
+        "status": "pass",
+        "message": "slept=2s",
+        "duration_ms": 2000
+      },
+      {
+        "id": "step_6",
+        "type": "send_line",
+        "status": "pass",
+        "message": "sent: SCENARIO:tools запусти тестовый цикл инструментов",
+        "duration_ms": 344
+      },
+      {
+        "id": "step_7",
+        "type": "wait_for",
+        "status": "pass",
+        "output": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n✦ dsh-TUI  v0.10.0-beta.4+p144\n█▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀ █   █\n█   █ █     █     █   █ █     █     █     █ █\n█   █ █▀▀▀  █▀▀▀  █▄▄▄▀  ▀▀▀▄ █▀▀▀  █▀▀▀  ██\n█   █ █     █     █         █ █     █     █ █\n█▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █     █▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █   █\n█   █  ▄▀▄  █▀▀▀▄ █   █ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀\n█   █ █   █ █   █ ██  █ █     █     █\n█▀▀▀█ █▀▀▀█ █▄▄▄▀ █ █ █ █▀▀▀   ▀▀▀▄  ▀▀▀▄\n█   █ █   █ █ █   █  ██ █         █     █\n█   █ █   █ █   █ █   █ █▄▄▄▄ █▄▄▄▀ █▄▄▄▀\nfake-sonnet · Max effort\n/tmp/dsh-video-[REDACTED-PHONE]/rec\nTip: /context lists the loaded context in detail …\n\n  Explore the uncharted!\n\n❯ SCENARIO:tools запусти тестовый цикл\n  инструментов\n\n⚓ Thinking · 1s (ctrl+o to expand)\n\n● Сейчас выполню три инструмента по очереди: Bash,\n   Read, Wri\n┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐\n❯                                                ⛶\n└┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘\n 🖖  Julienning…                      fake-sonnet\n",
+        "message": "found: Bash",
+        "duration_ms": 1618
+      },
+      {
+        "id": "step_8",
+        "type": "read_screen",
+        "status": "pass",
+        "output": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n✦ dsh-TUI  v0.10.0-beta.4+p144\n█▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀ █   █\n█   █ █     █     █   █ █     █     █     █ █\n█   █ █▀▀▀  █▀▀▀  █▄▄▄▀  ▀▀▀▄ █▀▀▀  █▀▀▀  ██\n█   █ █     █     █         █ █     █     █ █\n█▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █     █▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █   █\n█   █  ▄▀▄  █▀▀▀▄ █   █ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀\n█   █ █   █ █   █ ██  █ █     █     █\n█▀▀▀█ █▀▀▀█ █▄▄▄▀ █ █ █ █▀▀▀   ▀▀▀▄  ▀▀▀▄\n█   █ █   █ █ █   █  ██ █         █     █\n█   █ █   █ █   █ █   █ █▄▄▄▄ █▄▄▄▀ █▄▄▄▀\nfake-sonnet · Max effort\n/tmp/dsh-video-[REDACTED-PHONE]/rec\nTip: /context lists the loaded context in detail …\n\n  Explore the uncharted!\n\n❯ SCENARIO:tools запусти тестовый цикл\n  инструментов\n\n⚓ Thinking · 1s (ctrl+o to expand)\n\n● Сейчас выполню три инструмента по очереди: Bash,\n   Read, Write\n┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐\n❯                                                ⛶\n└┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘\n ✋  Julienning…                      fake-sonnet\n",
+        "duration_ms": 24
+      },
+      {
+        "id": "step_9",
+        "type": "wait_for",
+        "status": "pass",
+        "output": "\n✦ dsh-TUI  v0.10.0-beta.4+p144\n█▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀ █   █\n█   █ █     █     █   █ █     █     █     █ █\n█   █ █▀▀▀  █▀▀▀  █▄▄▄▀  ▀▀▀▄ █▀▀▀  █▀▀▀  ██\n█   █ █     █     █         █ █     █     █ █\n█▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █     █▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █   █\n█   █  ▄▀▄  █▀▀▀▄ █   █ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀\n█   █ █   █ █   █ ██  █ █     █     █\n█▀▀▀█ █▀▀▀█ █▄▄▄▀ █ █ █ █▀▀▀   ▀▀▀▄  ▀▀▀▄\n█   █ █   █ █ █   █  ██ █         █     █\n█   █ █   █ █   █ █   █ █▄▄▄▄ █▄▄▄▀ █▄▄▄▀\nfake-sonnet · Max effort\n/tmp/dsh-video-[REDACTED-PHONE]/rec\nTip: /context lists the loaded context in detail …\n\n  Explore the uncharted!\n\n❯ SCENARIO:tools запусти тестовый цикл\n  инструментов\n\n⚓ Thinking · 1s (ctrl+o to expand)\n\n● Сейчас выполню три инструмента по очереди: Bash,\n   Read, Write — и подведу итог.\n\n• Bash(ls -la /tmp) · 0s\n ⎿ view-r1D2cg\n   drwx------    2 oleg users      4096 Dec 17 21…\n   drwx------    2 oleg users      4096 Dec 17 21…\n   … +742 lines (ctrl+o to expand)\n\n• Read /tmp/dsh-fake-llm-demo.txt · 0s\n ⎿ 1: dsh-fake-llm demo file\n   2: written by fake tool cycle\n\n   (End of file - total 2 lines)\n\n• Write /tmp/dsh-fake-llm-demo.txt · 0s\n ⎿ + dsh-fake-llm demo file\n   + written by fake tool cycle\n\n● Цикл инструментов завершён: Bash посмотрел\n┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐\n❯                                                ⛶\n└┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘\n 🤚  Julienning…                 fake… · ctx 5.7k\n",
+        "message": "found: Цикл инструментов завершён",
+        "duration_ms": 2140
+      },
+      {
+        "id": "step_10",
+        "type": "sleep",
+        "status": "pass",
+        "message": "slept=4s",
+        "duration_ms": 4000
+      },
+      {
+        "id": "step_11",
+        "type": "read_screen",
+        "status": "pass",
+        "output": "█   █ █     █     █   █ █     █     █     █ █\n█   █ █▀▀▀  █▀▀▀  █▄▄▄▀  ▀▀▀▄ █▀▀▀  █▀▀▀  ██\n█   █ █     █     █         █ █     █     █ █\n█▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █     █▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █   █\n█   █  ▄▀▄  █▀▀▀▄ █   █ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀\n█   █ █   █ █   █ ██  █ █     █     █\n█▀▀▀█ █▀▀▀█ █▄▄▄▀ █ █ █ █▀▀▀   ▀▀▀▄  ▀▀▀▄\n█   █ █   █ █ █   █  ██ █         █     █\n█   █ █   █ █   █ █   █ █▄▄▄▄ █▄▄▄▀ █▄▄▄▀\nfake-sonnet · Max effort\n/tmp/dsh-video-[REDACTED-PHONE]/rec\nTip: /context lists the loaded context in detail …\n\n  Explore the uncharted!\n\n❯ SCENARIO:tools запусти тестовый цикл\n  инструментов\n\n⚓ Thinking · 1s (ctrl+o to expand)\n\n● Сейчас выполню три инструмента по очереди: Bash,\n   Read, Write — и подведу итог.\n\n• Bash(ls -la /tmp) · 0s\n ⎿ view-r1D2cg\n   drwx------    2 oleg users      4096 Dec 17 21…\n   drwx------    2 oleg users      4096 Dec 17 21…\n   … +742 lines (ctrl+o to expand)\n\n• Read /tmp/dsh-fake-llm-demo.txt · 0s\n ⎿ 1: dsh-fake-llm demo file\n   2: written by fake tool cycle\n\n   (End of file - total 2 lines)\n\n• Write /tmp/dsh-fake-llm-demo.txt · 0s\n ⎿ + dsh-fake-llm demo file\n   + written by fake tool cycle\n\n● Цикл инструментов завершён: Bash посмотрел\n  каталог, Read прочитал файл, Write записал\n  демо-файл в /tmp. Тулз-карты и прогресс должны\n  были отрендериться в TUI, input_tokens рос с\n┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐\n❯                                                ⛶\n└┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘\n  ✦ fake-sonnet  ❯  ⚡ 5%  max · comp 118k left\n",
+        "duration_ms": 21
+      },
+      {
+        "id": "step_12",
+        "type": "run",
+        "status": "pass",
+        "output": "timeline dsh144_tools_20261223f: ticks=66 changed=27 dur=13.08s blank=0.1915..1.0 last_ne=-1..46 gap_max=47\n  i=0 t=0.024s +41rows blank=0.878 last_ne=6 gap=34 | [oleg@sora-node:/tmp/dsh-video-[REDACTED-PHONE]/rec]$ dsh --profile \n  i=13 t=2.624s +11rows blank=1.0 last_ne=-1 gap=47 | \n  i=14 t=2.824s +20rows blank=0.5745 last_ne=46 gap=0 | ✦ fake-sonnet  ❯  rec  max\n  i=26 t=5.226s +3rows blank=0.5532 last_ne=46 gap=0 | ✋  Julienning…                      fake-so\n  i=27 t=5.429s +24rows blank=0.4681 last_ne=46 gap=0 | 👆  Julienning…                      fake-sonnet\n  i=28 t=5.625s +3rows blank=0.4681 last_ne=46 gap=0 | 🤟  Julienning…                      fake-sonnet\n  i=29 t=5.826s +2rows blank=0.4681 last_ne=46 gap=0 | 🖖  Julienning…                      fake-sonnet\n  i=30 t=6.026s +2rows blank=0.4681 last_ne=46 gap=0 | ✋  Julienning…                      fake-sonnet\n  i=31 t=6.227s +2rows blank=0.4681 last_ne=46 gap=0 | 🤚  Julienning…                      fake-sonnet\n  i=32 t=6.429s +25rows blank=0.5106 last_ne=46 gap=0 | 👆  Julienning…                      fake-sonnet\n  i=34 t=6.826s +2rows blank=0.5106 last_ne=46 gap=0 | 🖖  Julienning…                      fake-sonnet\n  i=35 t=7.028s +25rows blank=0.4894 last_ne=46 gap=0 | ✋  Julienning…                      fake-sonnet\n  i=36 t=7.233s +2rows blank=0.4894 last_ne=46 gap=0 | 🤚  Julienning…                      fake-sonnet\n  i=37 t=7.427s +31rows blank=0.383 last_ne=46 gap=0 | 👆  Julienning…                 fake… · ctx 4.1k\n  i=38 t=7.627s +1rows blank=0.383 last_ne=46 gap=0 | 🤟  Julienning…                 fake… · ctx 4.1k\n  i=39 t=7.827s +36rows blank=0.2979 last_ne=46 gap=0 | 🖖  Julienning…                 fake… · ctx 4.9k\n  i=40 t=8.031s +1rows blank=0.2979 last_ne=46 gap=0 | 🤚  Julienning…                 fake… · ctx 4.9k\n  i=41 t=8.232s +1rows blank=0.2979 last_ne=46 gap=0 | 👆  Julienning…                 fake… · ctx 4.9k\n  i=42 t=8.428s +1rows blank=0.2979 last_ne=46 gap=0 | 🤘  Julienning…                 f",
+        "duration_ms": 1
+      },
+      {
+        "id": "step_13",
+        "type": "run",
+        "status": "pass",
+        "output": "recording stopped: frames=67 changed=27 duration=13.167s blank_ratio=0.1915..1.0 last_nonempty=-1..46 gap_max=47",
+        "duration_ms": 26
+      },
+      {
+        "id": "step_14",
+        "type": "send_line",
+        "status": "pass",
+        "message": "sent: /exit",
+        "duration_ms": 343
+      },
+      {
+        "id": "step_15",
+        "type": "wait_for",
+        "status": "pass",
+        "output": "\n[oleg@sora-node:/tmp/dsh-video-[REDACTED-PHONE]/rec]$ echo __SOC_OUT_B2__; ( printf 'dsh-fake-llm demo file\\nwritten by fake tool cycle\\n' > /tmp/dsh-fake-llm-demo.txt ); __soc_ec=$?; echo __SOC_OUT_E2__; echo __SOC_EC2=$__soc_ec\n__SOC_OUT_B2__\n__SOC_OUT_E2__\n__SOC_EC2=0\n\n[oleg@sora-node:/tmp/dsh-video-[REDACTED-PHONE]/rec]$ dsh --profile dsh-tui && echo \"DSH_EX\"\"ITED_OK\" || echo \"DSH_EX\"\"ITED_FAIL\"\n\nResume with the command below:\nDSH_TUI_RESUME_SESSION=e0e6024a-908c-4daa-acc5-c687b5ae2990 dsh --profile dsh-tui\nDSH_EXITED_OK\n\n[oleg@sora-node:/tmp/dsh-video-[REDACTED-PHONE]/rec]$\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+        "message": "found: DSH_EXITED_OK",
+        "duration_ms": 43
+      },
+      {
+        "id": "step_16",
+        "type": "run",
+        "status": "pass",
+        "output": "PASS frames_ge_10\nPASS changed_ge_10\nPASS duration_gt_5s\nPASS cast_gt_5_lines\nPASS cast_bytes_nonzero\nPASS final_text_seen\nPASS bash_seen\nPASS read_seen\nPASS write_seen\nPASS tool_ok_seen\nPASS thinking_seen\nframes=27 changed=27 duration=13.167 cast_lines=28 ticks=67",
+        "duration_ms": 5065
+      },
+      {
+        "id": "step_17",
+        "type": "log",
+        "status": "pass",
+        "message": "geo=[47 50] detectors=[PASS frames_ge_10\nPASS changed_ge_10\nPASS duration_gt_5s\nPASS cast_gt_5_lines\nPASS cast_bytes_nonzero\nPASS final_text_seen\nPASS bash_seen\nPASS read_seen\nPASS write_seen\nPASS tool_ok_seen\nPASS thinking_seen\nframes=27 changed=27 duration=13.167 cast_lines=28 ticks=67]"
+      }
+    ],
+    "slow_steps": [
+      {
+        "id": "step_0",
+        "duration_ms": 6404
+      },
+      {
+        "id": "step_16",
+        "duration_ms": 5065
+      },
+      {
+        "id": "step_1",
+        "duration_ms": 5064
+      },
+      {
+        "id": "step_10",
+        "duration_ms": 4000
+      },
+      {
+        "id": "step_4",
+        "duration_ms": 2672
+      }
+    ],
+    "log": [
+      "geo=[47 50] detectors=[PASS frames_ge_10\nPASS changed_ge_10\nPASS duration_gt_5s\nPASS cast_gt_5_lines\nPASS cast_bytes_nonzero\nPASS final_text_seen\nPASS bash_seen\nPASS read_seen\nPASS write_seen\nPASS tool_ok_seen\nPASS thinking_seen\nframes=27 changed=27 duration=13.167 cast_lines=28 ticks=67]",
+      "CSAT: CLEAN_PASS score=5"
+    ],
+    "variables": {
+      "dsh_cmd": "dsh --profile dsh-tui && echo \"DSH_EX\"\"ITED_OK\" || echo \"DSH_EX\"\"ITED_FAIL\"",
+      "geo_fullscreen": "47 50",
+      "screen_tools": "\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n✦ dsh-TUI  v0.10.0-beta.4+p144\n█▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▄ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀ █   █\n█   █ █     █     █   █ █     █     █     █ █\n█   █ █▀▀▀  █▀▀▀  █▄▄▄▀  ▀▀▀▄ █▀▀▀  █▀▀▀  ██\n█   █ █     █     █         █ █     █     █ █\n█▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █     █▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █   █\n█   █  ▄▀▄  █▀▀▀▄ █   █ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀\n█   █ █   █ █   █ ██  █ █     █     █\n█▀▀▀█ █▀▀▀█ █▄▄▄▀ █ █ █ █▀▀▀   ▀▀▀▄  ▀▀▀▄\n█   █ █   █ █ █   █  ██ █         █     █\n█   █ █   █ █   █ █   █ █▄▄▄▄ █▄▄▄▀ █▄▄▄▀\nfake-sonnet",
+      "screen_final": "█   █ █     █     █   █ █     █     █     █ █\n█   █ █▀▀▀  █▀▀▀  █▄▄▄▀  ▀▀▀▄ █▀▀▀  █▀▀▀  ██\n█   █ █     █     █         █ █     █     █ █\n█▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █     █▄▄▄▀ █▄▄▄▄ █▄▄▄▄ █   █\n█   █  ▄▀▄  █▀▀▀▄ █   █ █▀▀▀▀ █▀▀▀▀ █▀▀▀▀\n█   █ █   █ █   █ ██  █ █     █     █\n█▀▀▀█ █▀▀▀█ █▄▄▄▀ █ █ █ █▀▀▀   ▀▀▀▄  ▀▀▀▄\n█   █ █   █ █ █   █  ██ █         █     █\n█   █ █   █ █   █ █   █ █▄▄▄▄ █▄▄▄▀ █▄▄▄▀\nfake-sonnet · Max effort\n/tmp/dsh-video-[REDACTED-PHONE]/rec\nTip: /context lists the loaded context in detail",
+      "frames_diff": "timeline dsh144_tools_20261223f: ticks=66 changed=27 dur=13.08s blank=0.1915..1.0 last_ne=-1..46 gap_max=47\n  i=0 t=0.024s +41rows blank=0.878 last_ne=6 gap=34 | [oleg@sora-node:/tmp/dsh-video-[REDACTED-PHONE]/rec]$ dsh --profile \n  i=13 t=2.624s +11rows blank=1.0 last_ne=-1 gap=47 | \n  i=14 t=2.824s +20rows blank=0.5745 last_ne=46 gap=0 | ✦ fake-sonnet  ❯  rec  max\n  i=26 t=5.226s +3rows blank=0.5532 last_ne=46 gap=0 | ✋  Julienning…                      fake-so\n  i=27 t=5.429s +24rows blank=0.",
+      "detectors": "PASS frames_ge_10\nPASS changed_ge_10\nPASS duration_gt_5s\nPASS cast_gt_5_lines\nPASS cast_bytes_nonzero\nPASS final_text_seen\nPASS bash_seen\nPASS read_seen\nPASS write_seen\nPASS tool_ok_seen\nPASS thinking_seen\nframes=27 changed=27 duration=13.167 cast_lines=28 ticks=67"
+    },
+    "artifacts": {
+      "result_json": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/reports/program_runs/program_dsh_video_record_20261223T030509421528Z/result.json"
+    }
+  },
+  "artifact_refs": {
+    "result_json": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/reports/program_runs/program_dsh_video_record_20261223T030509421528Z/result.json",
+    "local_report": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/reports/program_runs/program_dsh_video_record_20261223T030509421528Z/result.json"
+  },
+  "report_refs": {
+    "local_report": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/reports/program_runs/program_dsh_video_record_20261223T030509421528Z/result.json"
+  },
+  "feedback_refs": {},
+  "log_refs": {
+    "event_log": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/logs/program_20261223T030509458291Z__program.json",
+    "latest_log": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/logs/latest.json",
+    "log_run_id": "program_20261223T030509458291Z"
+  },
+  "auto_remark_written": false,
+  "remark_refs": {
+    "remarks_latest": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/remarks/latest.json",
+    "remarks_index": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/remarks/index.jsonl",
+    "remarks_journal": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/remarks/agent_remarks.jsonl",
+    "latest_remark_path": "/home/oleg/SysDev/Programms/deepseek_harness/.soc/remarks/remark_20261223T025709292478Z__remark.json"
+  }
+}

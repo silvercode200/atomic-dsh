@@ -1,0 +1,238 @@
+# Goal:      powerline-сегменты статус-бара — зоны и клинья как в превью темы
+# Family:    SB.09
+# Status:    live
+# Files:     lib/types/screens/StatusLine.js,
+#            lib/types/components/ThemePreview.js
+# Evidence:  TG-DSH-STATUSBAR-ZONES-20261101;
+#            проба palette-mapping (/tmp/psa/probe.mjs) на теме юзера
+#            everforest-dark-hard: live model/ctx #df69ba/#df69ba (одна
+#            полоса) → #df69ba/#3a94c5 (DISTINCT); свип 51 темы
+#            (/tmp/psa/sweep.mjs): model==ctx до фикса у 46 тем, после — 0
+# Upstream:  not-applicable
+# Added:     2026-11-01 (TG-DSH-STATUSBAR-ZONES-20261101)
+
+# 78-powerline-zone-contrast (TG-DSH-STATUSBAR-ZONES-20261101)
+# Часть 2/2 (часть 1/2 — SB.09.1-powerline-palette.patch: модуль-резолвер).
+# Симптом (слова владельца): «✦ deepseek-v4.1-flash-1017  ⚡ 67% » — в превью
+# темы сегменты объёмные (разные зоны прокраса, разделители, контраст), а в
+# живом ряду — моно-заливка одним цветом.
+# Фикс:
+#   • StatusLine.buildPowerlineSegments: model берёт claude; git —
+#     success→toolDotExec→suggestion→remember; ctx —
+#     toolDotWrite→professionalBlue→ide→suggestion→remember→permission→
+#     warning. Каждый акцент отличен от заливки модели (якорь), поэтому у
+#     everforest ctx уходит с magenta на professionalBlue #3a94c5 — model и
+#     ctx снова разные зоны, клин на границе виден.
+#   • Нейтральные поверхности (cwd=toolCardBackground, timer=
+#     toolCardBackgroundDim) остаются точными ролями темы — они и так
+#     низкоконтрастны by design, перекрашивать их нельзя; verbatimFill
+#     сохраняет и '' (no-paint), как раньше.
+#   • PowerlineChain.fused теперь сравнивает РАЗРЕШЁННЫЕ заливки (bgKey
+#     хранит реальный цвет/производный rgb()), а не имена ключей темы —
+#     иначе fused-сравнение после резолвера всегда давало бы undefined.
+#   • Текст ctx: powerlineForeground выбирает из inverseText/text/
+#     appBackground максимальный WCAG-контраст на выбранной заливке и
+#     возвращает ЦВЕТ (не имя роли — превью красит candidate-палитрой).
+#   • Превью (ThemePreview.previewPowerlineSegments) использует тот же
+#     резолвер и тот же якорь, поэтому предпросмотр и live назначают
+#     одинаковые цвета независимо от смонтированных сегментов; provider
+#     (только превью) тоже не совпадает с моделью, а его текст адаптивен.
+# Fallback для терминалов без powerline-глифов — существующий plain-режим
+# (DSH_TUI_POWERLINE=plain или settings dsh-tui.appearance.powerline=plain):
+# заливок нет, разделитель font-safe `❯`. Раньше в plain PowerlineSegment
+# красил текст в fg (inverseText — тёмный на тёмном фоне → невидимо);
+# добавлен plainFg — акцент самого сегмента, текст читается без глифов.
+# Инварианты: ширины сегментов не меняются (ctxWidth тот же), fused-
+# подавление клина сохранено для реально равных заливок, overflow-дроп прежний.
+# Проверка: bash -n apply-скрипта rc=0; node --check всех файлов rc=0;
+# patch-stack-lint FAIL 0; palette-mapping и свип тем — см. Evidence.
+--- a/lib/types/screens/StatusLine.js
++++ b/lib/types/screens/StatusLine.js
+@@ -14,6 +14,9 @@
+ // dsh-overrides 56: the invariant-8 minimum metric (canon §1.8 + §5.2 —
+ // which context metric survives on narrow rows is a hub-effects setting).
+ import { minimumMetricPref } from '../effectsPrefs.js';
++// dsh-overrides 78: shared powerline fill resolver — the live row and the
++// theme preview must assign the SAME zone color to every segment.
++import { paletteFillsDistinct, pickPowerlineFill, powerlineForeground } from '../components/powerlinePalette.js';
+ import { estimateSessionCostCny, estimateSessionCostSplitCny, isDeepSeekOfficialProvider, isPeakHour } from '../deepseekPricing.js';
+ import { ActivityLine, contextPressurePct } from '../components/ActivityLine.js';
+ import { GoalStatusChip } from '../components/GoalTodoPanel.js';
+@@ -235,13 +238,14 @@
+ const CTX_BAR_CELLS = 6;
+ const CTX_HBLOCKS = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+ /** One powerline segment: auto-sized filled box, hoverable like a field. */
+-function PowerlineSegment({ bg, fg, id, hoverProps, children, plain, }) {
++function PowerlineSegment({ bg, fg, plainFg, id, hoverProps, children, plain, }) {
++    // dsh-overrides 78: plain mode carries no fill, so the filled-block
++    // foreground (inverseText on dark themes) would vanish against the
++    // terminal background — paint the segment's own accent (plainFg) there.
+     const boxProps = plain
+         ? {}
+         : { backgroundColor: bg };
+-    const textProps = plain
+-        ? { color: fg }
+-        : { color: fg };
++    const textProps = { color: plain ? plainFg ?? fg : fg };
+     return (_jsx(Box, { flexShrink: 0, ...(id === undefined ? {} : hoverProps(id)), ...boxProps, children: _jsx(Text, { wrap: "truncate", ...textProps, children: children }) }));
+ }
+ // dsh-overrides 45: the powerline row is a hard 1-line cell — the row
+@@ -316,6 +320,28 @@
+ function buildPowerlineSegments({ channel, statusBar, displayCwd, contextUsed, mksActual, hoverProps, columns, themeName, protectCtx = false, }) {
+     const plain = powerlineStyle(channel) === 'plain';
+     const sepWidth = plain ? 3 : 1;
++    // dsh-overrides 78: resolve every accent fill against the MODEL fill.
++    // Palettes that map model and ctx to the same accent (the theme generator
++    // paints claude == toolDotWrite on dark bases) would otherwise fuse into
++    // one continuous band — the mono-fill a palette preview never shows
++    // because it always mounts its full sample chain. Anchoring to the model
++    // (the invariant first zone) instead of the fills mounted so far keeps
++    // every accent color stable when cwd/git/timer appear or disappear, and
++    // identical to the preview, which mounts a provider segment the live row
++    // does not.
++    const palette = getTheme(themeName);
++    const modelFill = pickPowerlineFill(palette, ['claude']);
++    // Neutral surfaces (cwd/timer) keep their exact palette role — they are
++    // already low-contrast by design and must not be re-derived.
++    const verbatimFill = candidates => {
++        for (const key of candidates) {
++            const value = palette?.[key];
++            if (typeof value === 'string') {
++                return value;
++            }
++        }
++        return '';
++    };
+     const modelSuffix = mksActual !== undefined && mksActual !== channel.model
+         ? ` → ${mksActual}`
+         : '';
+@@ -328,14 +354,16 @@
+     const add = (key, bgKey, width, node) => {
+         segments.push({ key, bgKey, width, node });
+     };
+-    add('model', 'claude', stringWidth(modelText), _jsx(PowerlineSegment, { bg: "claude", fg: "inverseText", id: "model", hoverProps: hoverProps, plain: plain, children: modelText }, "model"));
++    add('model', modelFill.value, stringWidth(modelText), _jsx(PowerlineSegment, { bg: modelFill.value, fg: "inverseText", plainFg: "claude", id: "model", hoverProps: hoverProps, plain: plain, children: modelText }, "model"));
+     if (statusBar.cwd) {
+         const cwdText = ` ${displayCwd} `;
+-        add('cwd', 'toolCardBackground', stringWidth(cwdText), _jsx(PowerlineSegment, { bg: "toolCardBackground", fg: "text", id: "cwd", hoverProps: hoverProps, plain: plain, children: cwdText }, "cwd"));
++        const cwdFill = verbatimFill(['toolCardBackground', 'memoryBackgroundColor', 'messageActionsBackground']);
++        add('cwd', cwdFill, stringWidth(cwdText), _jsx(PowerlineSegment, { bg: cwdFill, fg: "text", plainFg: "text", id: "cwd", hoverProps: hoverProps, plain: plain, children: cwdText }, "cwd"));
+     }
+     if (statusBar.gitBranch && channel.gitBranch) {
+         const gitText = ` ⎇ ${channel.gitBranch} `;
+-        add('git', 'success', stringWidth(gitText), _jsx(PowerlineSegment, { bg: "success", fg: "inverseText", plain: plain, children: gitText }, "git"));
++        const gitFill = pickPowerlineFill(palette, ['success', 'toolDotExec', 'suggestion', 'remember'], [modelFill.value]);
++        add('git', gitFill.value, stringWidth(gitText), _jsx(PowerlineSegment, { bg: gitFill.value, fg: "inverseText", plainFg: "success", plain: plain, children: gitText }, "git"));
+     }
+     // dsh-overrides 56: the ctx segment's two rungs — the configured form
+     // and the percent-only compact (the invariant-8 minimum form, canon
+@@ -344,6 +372,12 @@
+     // dropping off the chain.
+     let ctxCompactSeg;
+     if (contextUsed !== undefined && channel.contextWindow !== undefined) {
++        // dsh-overrides 78: ctx owns its own zone — start from toolDotWrite
++        // and fall through the palette's other accents when the theme maps
++        // it to the model's color. The fg follows the chosen fill's
++        // contrast so the bar stays readable on every palette.
++        const ctxFill = pickPowerlineFill(palette, ['toolDotWrite', 'professionalBlue', 'ide', 'suggestion', 'remember', 'permission', 'warning'], [modelFill.value]);
++        const ctxFg = powerlineForeground(palette, ctxFill.value, 'inverseText');
+         const threshold = Math.round(channel.contextWindow * (statusBar.compactThresholdRatio ?? 1));
+         const frac = threshold > 0 ? Math.min(1, Math.max(0, contextUsed / threshold)) : 0;
+         const pct = Math.round(frac * 100);
+@@ -376,9 +410,9 @@
+                 fillNode = _jsx(Text, { color: fillKey, wrap: "truncate", children: fill });
+             return {
+                 key: 'ctx',
+-                bgKey: 'toolDotWrite',
++                bgKey: ctxFill.value,
+                 width: ctxWidth,
+-                node: _jsxs(PowerlineSegment, { bg: "toolDotWrite", fg: "inverseText", id: "ctx", hoverProps: hoverProps, plain: plain, children: [" ⚡", fillNode, mode === 'percent-only' ? '' : _jsx(Text, { dimColor: true, wrap: "truncate", children: track }), ` ${pct}% `] }, "ctx"),
++                node: _jsxs(PowerlineSegment, { bg: ctxFill.value, fg: ctxFg, plainFg: ctxFill.key, id: "ctx", hoverProps: hoverProps, plain: plain, children: [" ⚡", fillNode, mode === 'percent-only' ? '' : _jsx(Text, { dimColor: true, wrap: "truncate", children: track }), ` ${pct}% `] }, "ctx"),
+             };
+         };
+         const ctxSeg = ctxSegOf(barMode);
+@@ -391,7 +425,8 @@
+         const elapsed = Math.max(0, Date.now() - channel.turnStart);
+         // dsh-overrides 48: the budget counts the PADDED text (stable).
+         const timerWidth = 2 + stringWidth(stableTimerText(elapsed)) + 2;
+-        add('timer', 'toolCardBackgroundDim', timerWidth, _jsx(PowerlineSegment, { bg: "toolCardBackgroundDim", fg: "claude", plain: plain, children: _jsx(TurnTimerSegment, { turnStart: channel.turnStart }) }, "timer"));
++        const timerFill = verbatimFill(['toolCardBackgroundDim', 'toolCardBackground', 'memoryBackgroundColor']);
++        add('timer', timerFill, timerWidth, _jsx(PowerlineSegment, { bg: timerFill, fg: "claude", plainFg: "claude", plain: plain, children: _jsx(TurnTimerSegment, { turnStart: channel.turnStart }) }, "timer"));
+     }
+     // Overflow: drop segments right-to-left (timer, ctx, git, cwd — the model
+     // identity always survives; the row itself clips via overflow:hidden).
+@@ -438,7 +473,7 @@
+             continue;
+         }
+         if (protectCtx && columns >= 40 && !modelCompacted) {
+-            segments[0] = { key: 'model', bgKey: 'claude', width: stringWidth(modelCompactText), node: _jsx(PowerlineSegment, { bg: "claude", fg: "inverseText", id: "model", hoverProps: hoverProps, plain: plain, children: modelCompactText }, "model") };
++            segments[0] = { key: 'model', bgKey: modelFill.value, width: stringWidth(modelCompactText), node: _jsx(PowerlineSegment, { bg: modelFill.value, fg: "inverseText", plainFg: "claude", id: "model", hoverProps: hoverProps, plain: plain, children: modelCompactText }, "model") };
+             modelCompacted = true;
+             continue;
+         }
+@@ -461,9 +496,10 @@
+     // заливки — один непрерывный блок (powerline-стандарт на одинаковых
+     // цветах); клин рисуется только на границах с РАЗНЫМИ resolved-цветами
+     // (инвариант 6: «тексты без клиньев» запрещены только там) + trailing.
+-    const [themeName] = useTheme();
+-    const theme = getTheme(themeName);
+-    const fused = (a, b) => theme[a] === theme[b];
++    // dsh-overrides 78: bgKey now carries the RESOLVED fill (a theme color or
++    // a derived rgb() shade), so fusion compares the painted colors rather
++    // than theme key names.
++    const fused = (a, b) => !paletteFillsDistinct(a, b);
+     if (segments.length === 0)
+         return null;
+     const nodes = segments.map((segment, index) => (_jsxs(React.Fragment, { children: [index > 0
+--- a/lib/types/components/ThemePreview.js
++++ b/lib/types/components/ThemePreview.js
+@@ -1,6 +1,9 @@
+ import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";
+ import { Box, Text } from '../ui.js';
+ import { stringWidth } from '../ink/stringWidth.js';
++// dsh-overrides 78: same fill resolver as the live status row — a segment's
++// zone color must not collide with the fills already placed to its left.
++import { pickPowerlineFill, powerlineForeground } from './powerlinePalette.js';
+ // dsh-overrides 64: theme preview — a self-documenting live demo zone
+ // rendered below the theme list in the /theme picker. Every row is painted
+ // with the HIGHLIGHTED (cursor) theme's real palette — raw palette values
+@@ -93,13 +96,33 @@
+  */
+ function previewPowerlineSegments(palette, innerWidth) {
+     const ctxText = ` ⚡${'█'.repeat(CTX_FILL_CELLS)}▋${'·'.repeat(CTX_TRACK_CELLS)} 42% `;
++    // dsh-overrides 78: resolve each accent against the MODEL fill (the same
++    // anchor the live status row uses), so a palette that maps
++    // claude == toolDotWrite still shows model and ctx as separate zones here
++    // and in the live row — independent of which optional segments mount.
++    const modelFill = pickPowerlineFill(palette, ['claude']);
++    const providerFill = pickPowerlineFill(palette, ['permission', 'warning'], [modelFill.value]);
++    const gitFill = pickPowerlineFill(palette, ['success', 'toolDotExec', 'suggestion', 'remember'], [modelFill.value]);
++    const ctxFill = pickPowerlineFill(palette, ['toolDotWrite', 'professionalBlue', 'ide', 'suggestion', 'remember', 'permission', 'warning'], [modelFill.value]);
++    // Neutral surfaces keep their exact palette role (as in the live row).
++    const verbatimFill = candidates => {
++        for (const key of candidates) {
++            const value = palette?.[key];
++            if (typeof value === 'string') {
++                return value;
++            }
++        }
++        return '';
++    };
++    const cwdFill = verbatimFill(['toolCardBackground', 'memoryBackgroundColor', 'messageActionsBackground']);
++    const timerFill = verbatimFill(['toolCardBackgroundDim', 'toolCardBackground', 'memoryBackgroundColor']);
+     const segs = [
+-        { key: 'model', bgValue: palette.claude, fgValue: palette.inverseText, text: SEG_MODEL_TEXT },
+-        { key: 'provider', bgValue: palette.permission, fgValue: palette.inverseText, text: SEG_PROVIDER_TEXT },
+-        { key: 'cwd', bgValue: palette.toolCardBackground, fgValue: palette.text, text: SEG_CWD_TEXT },
+-        { key: 'git', bgValue: palette.success, fgValue: palette.inverseText, text: SEG_GIT_TEXT },
+-        { key: 'ctx', bgValue: palette.toolDotWrite, fgValue: palette.inverseText, text: ctxText },
+-        { key: 'timer', bgValue: palette.toolCardBackgroundDim, fgValue: palette.claude, text: SEG_TIMER_TEXT },
++        { key: 'model', bgValue: modelFill.value, fgValue: palette.inverseText, text: SEG_MODEL_TEXT },
++        { key: 'provider', bgValue: providerFill.value, fgValue: powerlineForeground(palette, providerFill.value, 'inverseText'), text: SEG_PROVIDER_TEXT },
++        { key: 'cwd', bgValue: cwdFill, fgValue: palette.text, text: SEG_CWD_TEXT },
++        { key: 'git', bgValue: gitFill.value, fgValue: palette.inverseText, text: SEG_GIT_TEXT },
++        { key: 'ctx', bgValue: ctxFill.value, fgValue: powerlineForeground(palette, ctxFill.value, 'inverseText'), text: ctxText },
++        { key: 'timer', bgValue: timerFill, fgValue: palette.claude, text: SEG_TIMER_TEXT },
+     ];
+     const wedgeWidth = stringWidth(WEDGE);
+     const widthOf = (list) => list.reduce((sum, s) => sum + stringWidth(s.text), 0)

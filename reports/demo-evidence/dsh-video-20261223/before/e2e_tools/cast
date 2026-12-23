@@ -1,0 +1,4 @@
+{"version": 2, "width": 80, "height": 5, "timestamp": 1790439219, "env": {"TERM": "xterm-256color"}}
+{"time": 0.045, "event": "o", "data": "> stty size\r\n24 50\r\n> stty size\r\n5 50\r\n>"}
+{"time": 0.285, "event": "o", "data": "> stty size\r\n5 50\r\n> dsh --profile dsh-tui && echo \"DSH_EX\"\"ITED_OK\" || echo \"DSH_EX\"\"ITED_FAIL\"\r\n"}
+{"time": 4.834, "event": "o", "data": "\r\n╭────────────────────────────────────────────────╮\r\n❯                                                ⛶\r\n╰────────────────────────────────────────────────╯\r\n  ✦ fake-sonnet  max"}

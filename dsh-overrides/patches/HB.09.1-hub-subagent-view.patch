@@ -1,0 +1,181 @@
+# Goal:      Хаб /settings: (a) выбор режима полосы субагентов (todos/cards/
+#            fold) С ВИЗУАЛЬНЫМИ ПРЕВЬЮ каждого режима, сохраняется и
+#            применяется; (b) тумблер строки основного агента (compact/
+#            expanded), сохраняется и применяется сразу. Оба select-поля с
+#            demo-превью; enum-ключи (subagentView/agentRowMode) валидируются
+#            в схеме настроек (Schema.union) и нормализуются в prefs.
+# Family:    HB.09
+# Status:    live
+# Files:     lib/types/components/hubSettings.js,
+#            lib/types/components/SettingsExamples.js,
+#            lib/types/tuiDisplayPrefs.js,
+#            lib/types/dsh-adapter/plugin.js
+# Marker:    DSH-HUB-SUBAGENT-VIEW-AGENT-ROW
+# Evidence:  node --test tests/hub-subagent-agentrow.test.mjs → 0 fail
+#            (select subagentView+agentRowMode с demo; HUB_EXAMPLES регистр;
+#            Schema.union; дефолты todos/compact). Маркер-строка
+#            DSH-HUB-SUBAGENT-VIEW-AGENT-ROW присутствует в hubSettings.js.
+# Upstream:  not-applicable
+# Added:     2026-11-03
+# Re-anchor: 2026-11-07 (TG-DSH-FOLLOWER-REGEN-20261107). Контекст-реген
+#            патча-последователя TH.05.1: патч был авторен под
+#            partial-TH.05.1 дерево (TH.05.1 тогда лежал в live только
+#            ханком 1, хунки 2-10 дропались и маскировались
+#            маркер-логикой apply-скрипта); после фикса TH.05.1 (коммит
+#            5987ceb) ханк 1 (SettingsExamples.js, вставка в
+#            импорт-блок) дропается сырым `patch -p1` полного стека
+#            (.rej). Реген контекстов с сохранением контента: +/-
+#            строки неизменны (multiset-инвариант rc=0), обновлены
+#            только контекст-строки и @@ -заголовки хунков (контекст
+#            подтянут: импорт-блок SettingsExamples.js вырос после
+#            фикса TH.05.1); стандартная 3/3 -U3 форма (GNU patch
+#            2.7.6 fuzz-закон: fuzz = npre-npost при пре-контексте
+#            длиннее пост-, дефолт --fuzz 2). Верификация: raw
+#            fresh-apply стека 134 = 0 failed 0 .rej;
+#            test-series-apply.sh OK; смоуки 0 fail. Live-профиль не
+#            трогался; маркеры/нумерация/PATCH-SERIES не менялись.
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -340,6 +340,25 @@
+                 demoLines: 1,
+                 hint: 'Fraction of the context window (0…1) the auto-compact threshold is computed from in the progress field. Default 0.8.',
+             },
++            // DSH-HUB-SUBAGENT-VIEW-AGENT-ROW (dsh-overrides HB.09.1).
++            // dsh-overrides CH.08: the subagent STRIP view is a three-way
++            // choice (todos | cards | fold) with a labelled preview per mode,
++            // replacing the old plain boolean. `subagentRows` (below) stays for
++            // back-compat / the cycle, but the picker owns `subagentView`.
++            {
++                path: ['statusBar', 'subagentView'],
++                label: 'Subagent strip view',
++                kind: 'select',
++                group: 'status-bar',
++                demo: 'subagentView',
++                demoLines: 4,
++                options: [
++                    { value: 'todos', label: 'todos (tree + ◐ rows)' },
++                    { value: 'cards', label: 'cards (1 row per agent)' },
++                    { value: 'fold', label: 'fold (collapsed preview)' },
++                ],
++                hint: 'The subagent strip above the input. todos — the todo tree with mirrored ◐ rows; cards — one FIXED row per live subagent (long text clipped by width); fold — the collapsed 1-line preview. Also cycled with ctrl+q.',
++            },
+             {
+                 path: ['statusBar', 'subagentRows'],
+                 label: 'Subagent rows (◐)',
+@@ -349,6 +368,20 @@
+                 demoLines: 2,
+                 hint: 'Mirrored ◐ rows of subagent tasks in the todo tree + the "◐ agents N" counter in the fold header (patches 13/14). Turning it off removes them without breaking the tree.',
+             },
++            // dsh-overrides CH.08: the main-agent row under the input.
++            {
++                path: ['statusBar', 'agentRowMode'],
++                label: 'Main-agent row (under input)',
++                kind: 'select',
++                group: 'status-bar',
++                demo: 'agentRowMode',
++                demoLines: 3,
++                options: [
++                    { value: 'compact', label: 'compact (exactly 1 row)' },
++                    { value: 'expanded', label: 'expanded (one row per step)' },
++                ],
++                hint: 'The line under the input narrating the main agent plan. compact keeps a fixed 1 row (no reflow on a multi-step plan); expanded shows every step. Default compact. Hotkey alt+p toggles it.',
++            },
+             {
+                 path: ['statusBar', 'subagentAutoExpand'],
+                 label: 'Subagent auto-expand',
+--- a/lib/types/components/SettingsExamples.js
++++ b/lib/types/components/SettingsExamples.js
+@@ -7,6 +7,9 @@
+ import { resolveFillBlendBase } from '../cardFillMode.js';
+ import { sparkline } from '../sparkline.js';
+ import { parseRGB, interpolateColor, toRGBColor, adjustSaturation } from './Spinner/spinnerUtils.js';
++// dsh-overrides CH.08: shared view-mode preview lines (same source the picker
++// and the cycle read, so the demo cannot drift).
++import { viewModeExamples } from './Chat/subagentViewMode.js';
+ // dsh-overrides 65: settings/effects self-documenting examples. Every hub
+ // field demos itself next to its row while focused: booleans show the on
+ // AND off fragments, enums show a mini-fragment per value (the current one
+@@ -231,6 +234,29 @@
+     return (_jsx(OnOffExample, { onFragment: _jsx(Text, { dimColor: true, children: "the fold auto-expands on the first live subagent (once per session)" }), offFragment: _jsx(Text, { dimColor: true, children: "the fold stays collapsed — expand it manually (alt+m / ctrl+q)" }) }));
+ }
+ /**
++ * dsh-overrides CH.08: the subagent STRIP view demo — the labelled preview of
++ * each mode (todos/cards/fold) so the user sees what the picker selects before
++ * committing. Lines come from the shared `viewModeExamples()` source, so the
++ * preview cannot drift from the palette/behaviour of the real strip.
++ */
++function SubagentViewExample({ value }) {
++    const mode = value === 'cards' || value === 'fold' ? value : 'todos';
++    const examples = viewModeExamples();
++    const lines = examples[mode] ?? [];
++    return (_jsx(Box, { flexDirection: 'column', children: lines.map((text, index) => (_jsx(Box, { height: 1, overflow: 'hidden', children: _jsx(Text, { dimColor: mode !== 'cards', wrap: 'truncate-end', children: text || ' ' }) }, index))) }));
++}
++/**
++ * dsh-overrides CH.08: the main-agent row demo — compact (one clipped line) vs
++ * expanded (one line per plan step).
++ */
++function AgentRowModeExample({ value }) {
++    const expanded = value === 'expanded';
++    const lines = expanded
++        ? ['❯ step 1/3 · draft plan', '  step 2/3 · write tests', '  step 3/3 · ship']
++        : ['❯ step 1/3 …  (compact: 1 row)'];
++    return (_jsx(Box, { flexDirection: 'column', children: lines.map((text, index) => (_jsx(Box, { height: 1, overflow: 'hidden', children: _jsx(Text, { dimColor: index !== 0, wrap: 'truncate-end', children: text }) }, index))) }));
++}
++/**
+  * The demo registry for the plain (settings-backed) hub fields — what
+  * hubSettings.js hands to the Settings screen as HUB_FIELD_DEMOS.
+  */
+@@ -251,6 +277,8 @@
+     compactThresholdRatio: CompactThresholdRatioExample,
+     subagentRows: SubagentRowsExample,
+     subagentAutoExpand: SubagentAutoExpandExample,
++    subagentView: SubagentViewExample,
++    agentRowMode: AgentRowModeExample,
+ };
+ // ── Effect demos (STATIC — honest glyph imitations, no animation clock) ────
+ /**
+--- a/lib/types/tuiDisplayPrefs.js
++++ b/lib/types/tuiDisplayPrefs.js
+@@ -52,6 +52,15 @@
+     timer: true,
+     subagentRows: true,
+     subagentAutoExpand: true,
++    // dsh-overrides CH.08: the preferred subagent STRIP view, chosen in the
++    // /settings hub from labelled previews: todos | cards | fold. `subagentRows`
++    // above keeps the todos/cards split for back-compat; `subagentView` is the
++    // explicit three-way choice the picker owns. Default todos.
++    subagentView: 'todos',
++    // dsh-overrides CH.08: the main-agent row under the input. `compact` is a
++    // fixed single row; `expanded` grows to the plan step count. Default is
++    // compact — a multi-step plan must not reflow the layout on arrival.
++    agentRowMode: 'compact',
+ })
+ const TOOL_BACKGROUNDS = new Set(['none', 'subtle', 'strong']);
+ const SCROLL_GUTTERS = new Set(['timeline', 'scrollbar', 'hidden']);
+@@ -85,6 +94,12 @@
+         // dsh-overrides 40: ctxBarMode is an enum, not a boolean/number.
+         else if (key === 'ctxBarMode')
+             normalized[key] = normalizeCtxBarMode(input[key]) ?? 'full';
++        // dsh-overrides CH.08: agentRowMode is an enum (compact|expanded).
++        else if (key === 'agentRowMode')
++            normalized[key] = input[key] === 'expanded' ? 'expanded' : 'compact';
++        // dsh-overrides CH.08: subagentView is an enum (todos|cards|fold).
++        else if (key === 'subagentView')
++            normalized[key] = (input[key] === 'cards' || input[key] === 'fold') ? input[key] : 'todos';
+     }
+     return normalized;
+ }
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -575,6 +575,11 @@
+                 timer: Schema.boolean().default(DEFAULT_STATUS_BAR.timer),
+                 subagentRows: Schema.boolean().default(DEFAULT_STATUS_BAR.subagentRows),
+                 subagentAutoExpand: Schema.boolean().default(DEFAULT_STATUS_BAR.subagentAutoExpand),
++                // dsh-overrides CH.08: the subagent strip view enum and the
++                // main-agent row mode enum. Schema.union (not Schema.literal —
++                // this schemastery has no literal()).
++                subagentView: Schema.union(['todos', 'cards', 'fold']).default(DEFAULT_STATUS_BAR.subagentView),
++                agentRowMode: Schema.union(['compact', 'expanded']).default(DEFAULT_STATUS_BAR.agentRowMode),
+             }).default({ ...DEFAULT_STATUS_BAR }),
+             // Header pixel whale art; on unless settings.yaml says otherwise.
+             whale: Schema.boolean().default(true),

@@ -1,0 +1,92 @@
+# Goal:      Раскладо-независимый матчинг шорткатов: авто-маппинг
+#            латиница↔кириллица по ЙЦУКЕН-позиции клавиши. Alt-комбо в
+#            русской раскладке приходило символом той же физической клавиши
+#            (alt+ь на клавише m), а матчер сравнивал по символу
+#            (input.toLowerCase() === combo.char) → привычные alt+m/alt+p не
+#            срабатывали. Фикс: charKeyAlias() возвращает парную букву другой
+#            раскладки, charMatchesLayout() принимает любой из пары; матч в
+#            comboMatchesBuiltin и comboMatchesStrict идёт через него. Ручные
+#            алиасы (alt+з, ctrl+shift+ф) остаются как есть (избыточны, но
+#            безвредны). Ctrl+буква не затронут (control-байт раскладо-
+#            независим), но RU-символ с ctrl теперь тоже матчится.
+# Family:    TR.10
+# Status:    live
+# Files:     lib/types/utils/keymap.js
+# Marker:    DSH-KEYMAP-CYRILLIC
+# Evidence:  node --test tests/keymap-cyrillic.test.mjs → 0 fail;
+#            спека .claude/handoff/20261103/SPEC-KEYMAP-CYRILLIC.md.
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-REPLAN-20261103, node C)
+
+--- a/lib/types/utils/keymap.js
++++ b/lib/types/utils/keymap.js
+@@ -35,6 +35,51 @@
+     pageup: 'pageUp',
+     pagedown: 'pageDown',
+ };
++// dsh-overrides TR.10.1 (DSH-KEYMAP-CYRILLIC): Latin letter → Cyrillic letter
++// on the SAME physical ЙЦУКЕН key. A shortcut spelled `alt+m` must fire when
++// the user is on a Russian layout and the terminal delivers the layout symbol
++// (`ESC+ь`), not the Latin one — the two describe one key press. Built as two
++// directions from one table so lookup is O(1) either way.
++const LATIN_TO_CYRILLIC = {
++    q: 'й', w: 'ц', e: 'у', r: 'к', t: 'е', y: 'н', u: 'г', i: 'ш', o: 'щ', p: 'з',
++    a: 'ф', s: 'ы', d: 'в', f: 'а', g: 'п', h: 'р', j: 'о', k: 'л', l: 'д',
++    z: 'я', x: 'ч', c: 'с', v: 'м', b: 'и', n: 'т', m: 'ь',
++};
++const CYRILLIC_TO_LATIN = Object.fromEntries(
++    Object.entries(LATIN_TO_CYRILLIC).map(([latin, cyrillic]) => [cyrillic, latin]));
++/**
++ * The same-physical-key letter in the OTHER layout, or `undefined` when the
++ * character has no ЙЦУКЕН counterpart (digits, punctuation, already-unpaired
++ * letters). Case is preserved so `M` → `Ь` and `Ь` → `M`.
++ *
++ * @param {string} char - A single character (any layout).
++ * @returns {string|undefined} The paired character, or undefined.
++ */
++export function charKeyAlias(char) {
++    if (typeof char !== 'string' || char.length !== 1)
++        return undefined;
++    const lower = char.toLowerCase();
++    const swap = (value) => (char === lower ? value : value.toUpperCase());
++    if (LATIN_TO_CYRILLIC[lower] !== undefined)
++        return swap(LATIN_TO_CYRILLIC[lower]);
++    if (CYRILLIC_TO_LATIN[lower] !== undefined)
++        return swap(CYRILLIC_TO_LATIN[lower]);
++    return undefined;
++}
++/**
++ * Whether a typed character satisfies a combo's char, accepting the same
++ * physical key in EITHER layout (dsh-overrides TR.10.1). Both sides are folded
++ * to lowercase first — the matchers already compare modifier flags separately,
++ * so this stays a pure character test.
++ *
++ * @param {string} input - The typed character (keypress input).
++ * @param {string} char - The combo's expected character.
++ * @returns {boolean} True on a same-key match.
++ */
++function charMatchesLayout(input, char) {
++    const typed = input.toLowerCase();
++    return typed === char || charKeyAlias(typed) === char || typed === charKeyAlias(char);
++}
+ /**
+  * Parse `ctrl+shift+p` style combos. Returns undefined on anything
+  * malformed or disallowed (no ctrl/alt modifier, unknown key name, escape
+@@ -131,7 +176,7 @@
+     }
+     if (combo.char === undefined)
+         return false;
+-    return input.toLowerCase() === combo.char;
++    return charMatchesLayout(input, combo.char);
+ }
+ /**
+  * Built-in matcher with the platform primary-modifier alias: `ctrl` combos
+@@ -152,7 +197,7 @@
+     }
+     if (combo.char === undefined)
+         return false;
+-    return input.toLowerCase() === combo.char;
++    return charMatchesLayout(input, combo.char);
+ }
+ /**
+  * The registry. Defaults encode today's hard-wired bindings — `paste` also

@@ -1,0 +1,162 @@
+# Хуки DSH для TUI-профилей (dsh-tui, headless)
+
+Хуки DSH — плагин `@deepseek-ai/dsh-hooks-claude-code`: он запускает обычный Claude Code
+`hooks.json` (command-хуки) на точках перехвата harness и возвращает решение обратно в harness.
+Плагин регистрируется в `cordis.patch.yml` каждого профиля, которому нужна защита; конфиг хуков —
+один общий файл на оба профиля.
+
+Проверено на DSH `0.1.1-rc.2`, плагин `0.1.1-rc.2` (Zorin и vmdev, 2026-11-29).
+
+## 1. Что где лежит
+
+| Что | Путь |
+|---|---|
+| Профиль | `~/.dsh/profiles/<profile>/` — `package.json`, `cordis.patch.yml` |
+| Регистрация плагина | `cordis.patch.yml` профиля, строка `- insert: [{ id: hooks-cc, name: '@deepseek-ai/dsh-hooks-claude-code', config: { configPath: … } }]` |
+| Зависимости | `package.json` профиля: `@deepseek-ai/dsh-hooks-claude-code` и `@deepseek-ai/dsh-hook-protocol` (версия = версии ядра `dsh --version`) |
+| Общий конфиг хуков | `~/.claude/hooks/dsh/tui-hooks.json` (формат Claude Code `hooks.json`), один и тот же на Zorin и vmdev |
+| Стенд | `~/.dsh/profiles/recheck-stand/` — клон headless + плагин, свой `dsh-hooks.stand.json` |
+| Образцы payload | `/tmp/dsh_payload_samples/<Event>_<tool>.json` + `FACTS.txt` |
+| Записи прогонов | `~/.dsh/sessions/<cwd-slug>/session-*/session.jsonl.zstd` — `hook/invoked`, `hook/result` |
+
+Слои конфигурации: bundle-слои → `cordis.patch.yml` профиля → `~/.dsh/cordis.patch.yml`
+(все профили) → `--patch`. Плагин ставится только в профиль-слой: домашний слой действует на
+каждый профиль, а резолвится плагин только там, где установлен в `node_modules`, — остальные
+профили падают при загрузке.
+
+Конфиг хуков парсится один раз при старте профиля. Ошибка в нём (невалидный JSON, неверный regex
+в matcher) — предупреждение `hooks-claude-code: could not load hook config …` и хуки не
+регистрируются вообще; сам dsh стартует.
+
+## 2. Добавить плагин в профиль
+
+Каждый шаг даёт внешний наблюдаемый факт.
+
+1. Версия. `dsh --version` → ядро. `npm view @deepseek-ai/dsh-hooks-claude-code versions --json`
+   → линия 0.1.x соответствует ядру 0.1.1-rc.2; линия 0.2.x требует более нового ядра.
+2. Копии: `cd ~/.dsh/profiles/<profile> && cp cordis.patch.yml cordis.patch.yml.bak-$(date +%Y%m%d-%H%M%S) && cp package.json package.json.bak-$(date +%Y%m%d-%H%M%S)`.
+3. `package.json`: в `dependencies` добавить
+   `"@deepseek-ai/dsh-hook-protocol": "<версия>"` и `"@deepseek-ai/dsh-hooks-claude-code": "<версия>"`.
+4. Установка.
+   - Zorin (pnpm 9): `timeout 300 pnpm install --prefer-offline --https-proxy=socks5://127.0.0.1:1081`
+     — без прокси Node 22 висит на TLS к `registry.npmjs.org` (curl при этом ходит).
+   - vmdev (pnpm 12): сначала `pnpm install` (пересоздаёт `node_modules` под новую версию store),
+     затем `pnpm add -w <pkg>@<ver>`.
+   - `pnpm add` без `-w` и `dsh plugin add` дают `ERR_PNPM_ADDING_TO_ROOT`: каталог профиля —
+     корень workspace.
+   - Факт: `ls node_modules/@deepseek-ai/ | grep dsh-hooks-claude-code`.
+5. Для `dsh-tui` сразу после pnpm: `bash ~/SysDev/Programms/deepseek_harness/scripts/apply-dsh-overrides.sh`
+   → `applied=131 failed=0`. Причина: pnpm переизвлекает `@deepseek-harness-tui/dsh-tui` начисто
+   и стирает применённые overrides (`lazyCordis.mjs` и др.). Режим `--verify` на боевом профиле
+   не применять: если 10 патчей не откатываются, скрипт прерывается и оставляет полуснятое
+   состояние; лечится переизвлечением пакета (`pnpm install` + `pnpm add -w`) и полным apply.
+6. В конец `cordis.patch.yml` профиля (это YAML-массив — элемент добавляется на верхний уровень):
+
+   ```yaml
+   - insert:
+       - id: hooks-cc
+         name: '@deepseek-ai/dsh-hooks-claude-code'
+         config:
+           configPath: /home/user/.claude/hooks/dsh/tui-hooks.json
+   ```
+
+   В конфигах пути абсолютные (плагин не раскрывает `~`): `/home/user/` в сниппетах — домашняя папка
+   пользователя машины. Файл с тегом `!!js` (js-выражения в конфиге) PyYAML не читает — для него
+   проверкой является следующий шаг (`--dump-config`, `rc=0`).
+
+   `timeout 30 python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); assert isinstance(d,list); print('rows', len(d))" ~/.dsh/profiles/<profile>/cordis.patch.yml`.
+7. Проверка без запуска: `timeout 90 dsh --profile <profile> --dump-config > /tmp/dump.yml 2>/tmp/dump.err; echo rc=$?; grep -c hooks-cc /tmp/dump.yml`
+   → `rc=0`, `1`. Предупреждение `entry "plugin-package-inventory-deepseek" not found` в stderr
+   существует до изменения и с ним не связано.
+8. Smoke: `cd /tmp/stand-run && timeout 120 dsh-run "выведи слово ОК"; echo rc=$?` → `rc=0`, слово `ОК`.
+   В stderr нет строк `hooks-claude-code`.
+9. hook-записи сессии: см. «Проверка по логу сессии».
+10. На vmdev тот же файл доставляется `tar`+`ssh` (синхронизация каталогов между машинами
+    разорвана): `tar -C ~/.claude/hooks -cf - dsh/tui-hooks.json | ssh vmdev 'tar -C ~/.claude/hooks -xf -'`,
+    затем `sha1sum ~/.claude/hooks/dsh/tui-hooks.json` на обеих машинах совпадает.
+    Скрипты хуков лежат на vmdev по тем же абсолютным путям (`~/.claude/hooks/*.sh`,
+    `~/.local/share/tube-for-agents/tube/hooks/dsh_pre_tool.py`) — проверить `test -e`.
+
+## 3. Отличия от Claude Code
+
+| Аспект | Claude Code | DSH через плагин |
+|---|---|---|
+| Инструменты | `Bash`, `Write`, `Edit`, `Agent`/`Task` | `bash`, `write`, `edit`, `subagent`, `subagent_fork`, `workflow`, `read`, `glob`, `grep`, `skill`, `web`, `ask_user` — lowercase |
+| MCP-инструменты | `mcp__<server>__<tool>` | то же: `mcp__taskgate__list_tasks` (проверено) |
+| Промпт субагента | `prompt` | `tool_input.prompt` (+ `description`, `run_in_background`); `SubagentStart` несёт `agent_id`, `agent_type: general-purpose` |
+| События | полный набор | только `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStart`, `SubagentStop`; остальные игнорируются |
+| Тип хука | command, prompt, agent | только `type: command`; остальные пропускаются с предупреждением |
+| Конфиг | `settings.json` → hooks | файл `hooks.json` по `configPath`, парсится один раз при старте |
+| Matchers | regex по имени инструмента | `PreToolUse`/`PostToolUse` — regex по имени инструмента; `SessionStart` — по источнику сессии; `SubagentStart`/`SubagentStop` — константа `general-purpose`; `UserPromptSubmit`/`Stop` игнорируют matcher; неверный regex — весь конфиг отвергается |
+| Deny | `exit 2` + stderr | `exit 2` + stderr → `decision: block`; либо JSON `hookSpecificOutput.permissionDecision: deny\|ask` с `exit 0` → `deny`/`ask`. Оба пути доходят до модели (пробы стенда) |
+| `additionalContext` | на всех событиях | `SessionStart` — inject, `UserPromptSubmit` — append, `PostToolUse` — prepend, `SubagentStart` — inject; на `PreToolUse` игнорируется (проверено: маркер Pre не появился, Post появился) |
+| `updatedInput`, `systemMessage` | применяются | логируются предупреждением и игнорируются |
+| `timeout` | секунды | секунды, default 600 |
+| Stop | `stop_hook_active: true` в payload при повторном входе | поле всегда `false`, лимита циклов нет — Stop-хук ограничивает себя сам |
+| Запуск | напрямую | через shell-сервис dsh: sandbox `workspace-write`, чистка секретов, cwd = cwd сессии, `CLAUDE_PROJECT_DIR` в env; хуки одного события идут последовательно, решения сливаются `deny > ask > allow` |
+| Запись файлов хуком | любая | только внутри воркспейса сессии: запись в `/tmp/...` молча не попадает на диск при `rc=0` |
+| `tool_use_id` в `PostToolUse` | есть | у `bash`/`subagent` есть, у `write` отсутствует — не опираться |
+| Записи о хуках | transcript | `hook/invoked` + `hook/result` (`decision`, `exitCode`, `durationMs`, `stderrSummary`) в логе сессии |
+| Хук сломался / не найден | ошибка видна | `exitCode` отсутствует, решение нейтральное; dsh продолжает работать |
+
+Скрипт, перенесённый из Claude Code, проверяет внутри себя имена инструментов: под DSH он
+получает `subagent` вместо `Agent` и `bash` вместо `Bash`. Тело скрипта править вместе с matcher,
+иначе запись в конфиге есть, а ветка никогда не срабатывает.
+
+## 4. Добавить проверку (запись в конфиге)
+
+1. Скрипт хука читает stdin JSON: базовые поля `session_id`, `transcript_path`, `cwd`,
+   `hook_event_name`; у `PreToolUse`/`PostToolUse` — `tool_name`, `tool_input`, `tool_use_id`,
+   у `PostToolUse` ещё `tool_response`; у `UserPromptSubmit` — `prompt`.
+   Вердикт: `exit 0` — пропуск; текст в stderr + `exit 2` — блокировка; либо
+   `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"…"}}` с `exit 0`.
+2. Запись в `tui-hooks.json` (matcher — regex по DSH-имени инструмента):
+
+   ```json
+   { "matcher": "bash", "hooks": [ { "type": "command", "command": "/home/user/.claude/hooks/<hook>.sh", "timeout": 5 } ] }
+   ```
+
+   `python3 -c "import json; json.load(open('~/.claude/hooks/dsh/tui-hooks.json'))"`.
+3. stdin-проверка скрипта (до стенда, опасная команда не исполняется — скрипт только парсит stdin):
+  payload берётся из `/tmp/dsh_payload_samples/` или пишется красным.
+   `timeout 15 <hook>.sh < red.json; echo rc=$?` → `2` (или JSON deny); `… < green.json` → `0`.
+4. Стенд: та же запись в `~/.dsh/profiles/recheck-stand/dsh-hooks.stand.json` →
+   `timeout 90 dsh --profile recheck-stand --dump-config | grep -c hooks-cc` → `1` →
+   красный прогон `cd /tmp/stand-run && timeout 180 dsh --profile recheck-stand "<промпт, задевающий хук>"`
+   → в логе сессии `hook/result … decision: block|deny`; зелёный прогон → `pass`, инструмент исполнился.
+5. Боевой `headless`: smoke `dsh-run` (шаг 8 раздела 2) → `rc=0`, в логе сессии по каждому
+   matcher-группе своя пара `hook/invoked`/`hook/result` со `decision: pass`.
+6. Доставка на vmdev (шаг 10 раздела 2), `sha1sum` совпадает.
+
+### Проверка по логу сессии
+
+```bash
+S=$(ls -td ~/.dsh/sessions/--tmp-stand-run--/session-*/ | head -1)
+zstd -dc "$S"session.jsonl.zstd | grep '"type":"hook/result"' | cut -c1-260
+```
+
+Лог — zstd из нескольких фреймов: одноразовый `ZstdDecompressor().decompress()` возвращает только
+первый (одна строка `session`), читать через `stream_reader`. На vmdev бинарника `zstd` нет, только
+python-модуль `zstandard`.
+
+## 5. Откат
+
+1. `cd ~/.dsh/profiles/<profile> && cp cordis.patch.yml.bak-<время> cordis.patch.yml && cp package.json.bak-<время> package.json`.
+2. `timeout 300 pnpm install` (снимает зависимости по lockfile; для `dsh-tui` затем `apply-dsh-overrides.sh`).
+3. `timeout 90 dsh --profile <profile> --dump-config | grep -c hooks-cc` → `0`, `rc=0`.
+4. Smoke → `rc=0`, `ОК`.
+
+Откат только копией: ручное обратное редактирование оставляет следы в YAML-массиве.
+
+## 6. Ловушки
+
+- `cordis.patch.yml` профиля `dsh-tui` генерируется из `lazy-config.json` хабом /settings
+  (`lazyCordis.mjs writeProfileCordisPatch`, `bin/dsh-setup.js buildCordisPatch`): любой
+  переключатель пересоздаёт файл, вставка `hooks-cc` слетает. После правок хаба:
+  `timeout 90 dsh --profile dsh-tui --dump-config | grep -c hooks-cc`; `0` — блок вставить заново.
+- Smoke на vmdev: `dsh: TRANSPORT: Connection error.` и ретраи LLM, `rc=1`/`rc=124` —
+  то же самое на orig-файле без плагина (базлайн), причина в LLM-транспорте vmdev. Для проверки
+  хуков на vmdev достаточно `--dump-config` (`1`) и отсутствия `could not load hook config` в stderr.
+- Хук пишет дамп/лог: только под cwd сессии, иначе файл не появится.
+- Гард-скрипты из Claude Code с warn-режимом (`exit 0` в конце) под DSH остаются warn-скриптами:
+  блокировка требует `exit 2` или JSON deny.

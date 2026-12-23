@@ -1,0 +1,5 @@
+> stty size
+24 50
+> stty size
+5 50
+>

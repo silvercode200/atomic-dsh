@@ -1,0 +1,215 @@
+# Goal:      overlay key gating: every open overlay/panel owns the keyboard
+#            (Chat yields to tips/recap, consumes picker keys; prompt-slot
+#            panels consume their keys before later listeners)
+# Family:    TR.07
+# Status:    live
+# Files:     lib/types/screens/Chat.js,
+#            lib/types/components/questions/PlanReviewPanel.js,
+#            lib/types/components/questions/AskUserQuestionPanel.js,
+#            lib/types/components/approvals/ApprovalPanel.js,
+#            lib/types/components/ExtensionDialog.js
+# Evidence:  TG-DSH-C4-ROUTING-20261221 node 1; root-cause audit
+#            reports/theme-picker-20260918/root-cause.md §2, §7; test
+#            tests/key-routing-overlay.test.mjs (RED before / GREEN after)
+# Upstream:  not-applicable
+# Added:     2026-12-21 (TG-DSH-C4-ROUTING-20261221 node 1)
+# Marker:    DSH-OVERLAY-KEY-GATING
+# Require:   lib/types/screens/Chat.js :: DSH-OVERLAY-KEY-GATING
+# Require:   lib/types/screens/Chat.js :: const chatGlobalKey = key.ctrl || key.wheelUp || key.wheelDown;
+# Require:   lib/types/screens/Chat.js :: if (overlay.kind === 'tips' && !chatGlobalKey)
+# Require:   lib/types/screens/Chat.js :: if (overlay.kind === 'none' && recap !== null && (!recap.auto || recap.expanded) && !chatGlobalKey)
+# Require:   lib/types/components/questions/PlanReviewPanel.js :: DSH-OVERLAY-KEY-GATING
+# Require:   lib/types/components/questions/AskUserQuestionPanel.js :: DSH-OVERLAY-KEY-GATING
+# Require:   lib/types/components/approvals/ApprovalPanel.js :: DSH-OVERLAY-KEY-GATING
+# Require:   lib/types/components/ExtensionDialog.js :: DSH-OVERLAY-KEY-GATING
+
+# dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING (C4 routing audit,
+# reports/theme-picker-20260918/root-cause.md §2/§7).
+#
+# Listener order is registration order; stopImmediatePropagation() cuts every
+# listener registered later. Chat registers at mount, so prompt-slot panels
+# (TipsPanel/RecapPanel) and question/approval/plugin cards that mount later
+# are listener #2+ — Chat saw their keys first:
+#   - Esc during a working turn hit Chat's chat:cancel branch, which cancels
+#     the turn AND consumes the event → the visible tips/recap panel was stuck
+#     open over a cancelled turn ("Esc при working → Chat cancel, TipsPanel
+#     залипает").
+#   - Picker-key branches (theme/history/model/... — 18 kinds) returned
+#     without consuming, so a listener mounted after Chat (e.g. a pinned recap
+#     panel) double-handled the same press (Esc closed both).
+#   - PlanReviewPanel/AskUserQuestionPanel/ApprovalPanel/ExtensionDialog had
+#     no unconditional stop, so keys they handled also reached whatever
+#     registered after them (plan-review Esc cancelled twice, typing leaked).
+#
+# Fix shape:
+#   1. Chat yields to the prompt-slot panels that ARE the owner while mounted:
+#      `overlay.kind === 'tips'` → return; recap-panel-visible → return; both
+#      scoped to keys the panels implement (see below).
+#      (btw/question/approval/dialog/settings/screens already yield.)
+#      The yield is limited to keys the panels implement: Ctrl-modified
+#      presses stay with Chat — the app-global interrupt/exit hatch (Ctrl+C/D)
+#      and view toggles (Ctrl+O/L/E/Q) have branches below and the panels
+#      swallow them without acting, so a full return silently killed the
+#      interrupt while /tips or a recap was open (caught in review). The wheel
+#      stays with Chat too: the transcript scroll fallback must keep working
+#      while a prompt-slot panel is open. The recap yield additionally
+#      requires `overlay.kind === 'none'`: with a picker open, Chat's picker
+#      branches own the keys and a recap expanded underneath must not make it
+#      keyboard-dead.
+#   2. One gate after those yields and ahead of every overlay-kind branch:
+#      `overlay.kind !== 'none'` → event.stopImmediatePropagation(). It covers
+#      all existing kinds (search, thinking, workspace-flow, workspace-picker,
+#      workspace-menu, model, skills, activity, color, effort, preset,
+#      permission, plan, lang, theme, history, rewind, file-actions — 18) and
+#      any future kind without 18 copies.
+#      PromptInput is already inert under an overlay — Chat passes
+#      promptSelectionActive (overlay.kind !== 'none') and PromptInput's
+#      useInput returns on selectionActive before any branch (upstream
+#      contract, pinned by tests/key-routing-overlay.test.mjs) — so no
+#      duplicate chatOverlayOpen prop is added.
+#   3. PlanReviewPanel / AskUserQuestionPanel / ApprovalPanel /
+#      ExtensionDialog consume every key at handler entry (wheel routing in
+#      PlanReviewPanel stays ahead of the branch logic).
+#
+# Behaviour with closed overlays is untouched: the gate only fires when an
+# overlay is open, and the panel stops only run while the panel is mounted.
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -2566,6 +2566,31 @@
+         // not block the event from reaching the panel.
+         if (btw !== null)
+             return;
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: /tips renders IN the
++        // prompt slot (TipsPanel replaces PromptInput) and owns every key while
++        // open. Yield here so its own Esc/Enter/space close can run; without
++        // the yield a working-turn Esc cancelled the turn AND consumed the
++        // event, leaving the tips panel stuck open over the cancelled chat.
++        // Ctrl-modified presses stay with Chat: they are the app-global
++        // shortcuts (Ctrl+C/D interrupt + exit, Ctrl+O/L/E/Q view toggles)
++        // and the panels implement none of them, so yielding them would
++        // silently kill the interrupt/exit hatch while a panel is open
++        // (review TG-DSH-C4). The wheel is exempted for the recap overview:
++        // under overlay.kind === 'tips' the wheel branch below still returns
++        // at its own overlayModal guard (the panel scrolls its list), but a
++        // recap has no overlay kind — without the exemption the transcript
++        // scroll fallback would be unreachable while a recap is open.
++        const chatGlobalKey = key.ctrl || key.wheelUp || key.wheelDown;
++        if (overlay.kind === 'tips' && !chatGlobalKey)
++            return;
++        // Same for an open recap panel: it replaces PromptInput too and owns
++        // Esc (close), Enter/c (copy) and swallows typing. The missing gate
++        // let Chat's working-turn Esc cancel the turn behind the panel. The
++        // overview only owns the keyboard while no picker is open — with an
++        // overlay kind live, Chat's own picker branches must run (a recap
++        // expanded by mouse click under a picker must not make it keyboard-dead).
++        if (overlay.kind === 'none' && recap !== null && (!recap.auto || recap.expanded) && !chatGlobalKey)
++            return;
+         // Same for the session browser: it renders instead of the conversation,
+         // so every key belongs to it — including the plain letters that drive its
+         // search box, which Chat would otherwise route into the prompt.
+@@ -2635,6 +2660,22 @@
+         // else should see these keys).
+         if (questionSnapshot !== null || approvalSnapshot !== null || dialogSnapshot !== null)
+             return;
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: a transient Chat
++        // overlay owns the keyboard for as long as it is open. Consume the
++        // event here, ahead of every overlay-kind branch below, so no listener
++        // registered AFTER Chat can double-handle the same keypress (recap and
++        // tips panels mount later in the prompt slot; plugin seams register
++        // later too). This one gate covers all picker kinds: thinking,
++        // workspace-flow, workspace-picker, workspace-menu, model, skills,
++        // activity, color, effort, preset, permission, plan, lang, theme,
++        // history, rewind, file-actions, search. The PromptInput leak the
++        // audit flagged is already closed upstream: Chat passes
++        // promptSelectionActive (overlay.kind !== 'none') into PromptInput,
++        // whose useInput returns immediately when selectionActive — the tests
++        // pin that contract. tips/recap yield above instead: those panels ARE
++        // the prompt-slot owners while mounted.
++        if (overlay.kind !== 'none')
++            event.stopImmediatePropagation();
+         const returnCandidate = isPlainReturnInput(input, key);
+         const returnNow = Date.now();
+         const plainReturn = returnCandidate && returnNow - lastModalEnterAtRef.current >= 80;
+--- a/lib/types/components/questions/PlanReviewPanel.js
++++ b/lib/types/components/questions/PlanReviewPanel.js
+@@ -174,6 +174,13 @@
+         onAnswer({ selected: declineSelected(), ...(text !== '' ? { custom: text } : {}) });
+     };
+     useInput((input, key, event) => {
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: the plan card is the
++        // modal owner while it is mounted (it replaces the questionnaire UI
++        // entirely — Chat yields on questionSnapshot). Consume every key so no
++        // later-registered listener can double-handle Esc/Enter/typing. This
++        // handler keeps running: the wheel/PgUp/PgDn/Ctrl+O branches below
++        // still scroll and toggle the plan.
++        event.stopImmediatePropagation();
+         // Steal the wheel while this panel is mounted so Chat's fallback cannot
+         // scroll the transcript. Position-first already hits the ScrollBox when
+         // the pointer is over it; this covers the option/hint rows and any
+--- a/lib/types/components/questions/AskUserQuestionPanel.js
++++ b/lib/types/components/questions/AskUserQuestionPanel.js
+@@ -174,7 +174,12 @@
+             ...(customText !== '' ? { custom: customText } : {}),
+         };
+     };
+-    useInput((input, key) => {
++    useInput((input, key, event) => {
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: the questionnaire is
++        // the modal keyboard owner while pending (Chat yields on
++        // questionSnapshot). Consume every key so no later-registered listener
++        // can double-handle the same press (Esc/Enter/arrows/typing).
++        event.stopImmediatePropagation();
+         if (key.ctrl && input === 'c') {
+             onCancel();
+             return;
+--- a/lib/types/components/approvals/ApprovalPanel.js
++++ b/lib/types/components/approvals/ApprovalPanel.js
+@@ -23,7 +23,12 @@
+     // Hover highlight per decision row (mouse affordance; the click handler
+     // below mirrors the keyboard Enter on the focused row).
+     const [hoverIndex, setHoverIndex] = React.useState(-1);
+-    useInput((input, key) => {
++    useInput((input, key, event) => {
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: the approval card is
++        // the modal keyboard owner while pending (Chat yields on
++        // approvalSnapshot). Consume every key so no later-registered listener
++        // can double-handle Esc/Enter/arrows/digit quick-picks.
++        event.stopImmediatePropagation();
+         if (key.escape || (key.ctrl && input === 'c')) {
+             onDecide('rejected');
+             return;
+--- a/lib/types/components/ExtensionDialog.js
++++ b/lib/types/components/ExtensionDialog.js
+@@ -62,6 +62,10 @@
+     };
+     const { rows: terminalRows } = useTerminalSize();
+     useInput((input, key, event) => {
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: the managed dialog
++        // owns the keyboard while pending (Chat yields on dialogSnapshot);
++        // consume every key so no later listener double-handles the press.
++        event.stopImmediatePropagation();
+         if (key.escape || (key.ctrl && input === 'c')) {
+             onCancel();
+             return;
+@@ -107,6 +111,10 @@
+         setFocusIndex(next);
+     };
+     useInput((input, key, event) => {
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: the managed dialog
++        // owns the keyboard while pending (Chat yields on dialogSnapshot);
++        // consume every key so no later listener double-handles the press.
++        event.stopImmediatePropagation();
+         if (key.escape || (key.ctrl && input === 'c')) {
+             onCancel();
+             return;
+@@ -145,6 +153,10 @@
+         setCursor(nextCursor);
+     };
+     useInput((input, key, event) => {
++        // dsh-overrides TR.07.1 — DSH-OVERLAY-KEY-GATING: the managed dialog
++        // owns the keyboard while pending (Chat yields on dialogSnapshot);
++        // consume every key so no later listener double-handles the press.
++        event.stopImmediatePropagation();
+         if (key.escape || (key.ctrl && input === 'c')) {
+             onCancel();
+             return;

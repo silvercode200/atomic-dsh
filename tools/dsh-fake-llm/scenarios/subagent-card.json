@@ -1,0 +1,42 @@
+{
+  "name": "subagent-card",
+  "description": "Ребёнок субагента для карточки cards_render: todo_write с 6 плоскими подзадачами (2 completed, 1 in_progress, 3 pending) + финальный текст. Даёт карточке непустые поля done/total и currentTodo (вторая строка), usage — непустой kt-суффикс.",
+  "usage": {
+    "input_tokens": 12000,
+    "output_tokens": 1500,
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": 0
+  },
+  "segments": [
+    {
+      "thinking": [
+        "Для карточки нужен короткий чек-лист: две подзадачи закрыты, одна в работе. "
+      ]
+    },
+    {
+      "text": [
+        "Составляю чек-лист подзадач.\n"
+      ]
+    },
+    {
+      "tool_use": {
+        "name": "todo_write",
+        "input": {
+          "todos": [
+            { "content": "Собрать исходные данные", "status": "completed" },
+            { "content": "Сверить факты", "status": "completed" },
+            { "content": "Проверка фактов", "status": "in_progress" },
+            { "content": "Свести итоги", "status": "pending" },
+            { "content": "Проверить вывод", "status": "pending" },
+            { "content": "Отдать результат", "status": "pending" }
+          ]
+        }
+      }
+    },
+    {
+      "text": [
+        "Чек-лист обновлён: две подзадачи закрыты, одна в работе.\n"
+      ]
+    }
+  ]
+}

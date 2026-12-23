@@ -1,0 +1,310 @@
+# Goal:      переключатель вида панели задач одной клавишей (ctrl+q):
+#            todos → compact cards → fold. В cards-режиме панель показывает
+#            по 2 строки на каждого live-субагента — заголовок
+#            `◐ <label> · <done>/<total> · <duration> · <N>kt` и second line
+#            currentTodo (dim, truncate). Источник режима — существующий
+#            statusBar.subagentRows (false = cards), новый флаг не вводится;
+#            запись только runtime (конфиг на диске не трогается).
+# Family:    CH.07
+# Status:    live
+# Files:     lib/types/components/Chat/subagentViewMode.js (new),
+#            lib/types/screens/Chat.js,
+#            lib/types/components/GoalTodoPanel.js,
+#            lib/types/i18n.js
+# Marker:    DSH-SUBAGENT-VIEW-CYCLE
+# Evidence:  TG-DSH-SUBAGENT-CARD-DUP-20261028 (волна 3); план
+#            ~/.claude/plans/glittery-booping-lemon.md п.2/п.4;
+#            tests/subagent-view-cycle.test.js (nextViewMode + live-регистрация)
+# Upstream:  not-applicable
+# Added:     2026-10-28 (TG-DSH-SUBAGENT-CARD-DUP-20261028, волна 3)
+
+--- /dev/null
++++ b/lib/types/components/Chat/subagentViewMode.js
+@@ -0,0 +1,77 @@
++// dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: pure transitions for the
++// GoalTodoPanel view switch. No React, no channel — unit-testable without a
++// terminal.
++//
++// The panel has three views, walked in one cycle by the fold key:
++//
++//   todos  — the todo tree + mirrored subagent ◐ rows (default)
++//   cards  — one compact two-line card per live subagent
++//   fold   — the collapsed 1-3 line preview
++//
++// There is deliberately NO fourth state flag: the view is derived from the
++// two flags the app already owns:
++//
++//   todoCollapsed            — the Chat fold state
++//   statusBar.subagentRows   — the /settings toggle (false = cards)
++//
++// `fold` wins over the flag (the panel is collapsed regardless of what the
++// rows setting says), and the unfolded pair splits on the flag.
++
++/** The three views, in cycle order. */
++export const VIEW_MODES = Object.freeze(['todos', 'cards', 'fold']);
++
++/**
++ * Derive the view currently on screen from the two runtime flags.
++ *
++ * @param {boolean} todoCollapsed - Chat's fold state.
++ * @param {boolean|undefined} statusBarSubagentRows - `statusBar.subagentRows`;
++ *   `false` means the compact cards strip (anything else = the todo tree).
++ * @returns {'todos'|'cards'|'fold'} The visible view.
++ */
++export function currentViewMode(todoCollapsed, statusBarSubagentRows) {
++    if (todoCollapsed === true)
++        return 'fold';
++    return statusBarSubagentRows === false ? 'cards' : 'todos';
++}
++
++/**
++ * Advance the view one step: todos → cards → fold → todos.
++ *
++ * The flag is authoritative for the unfolded pair: a `todos`/`cards` claim
++ * that contradicts `statusBarSubagentRows` is normalized before advancing, so
++ * a stale argument can never jump the cycle out of order.
++ *
++ * @param {'todos'|'cards'|'fold'|string} mode - The current view (as returned
++ *   by {@link currentViewMode}).
++ * @param {boolean|undefined} statusBarSubagentRows - Current rows flag.
++ * @returns {'todos'|'cards'|'fold'} The next view.
++ */
++export function nextViewMode(mode, statusBarSubagentRows) {
++    const rowsOn = statusBarSubagentRows !== false;
++    let normalized = mode;
++    if (normalized !== 'fold') {
++        if (normalized !== 'todos' && normalized !== 'cards')
++            normalized = rowsOn ? 'todos' : 'cards';
++        else if (normalized === 'todos' && !rowsOn)
++            normalized = 'cards';
++        else if (normalized === 'cards' && rowsOn)
++            normalized = 'todos';
++    }
++    const index = VIEW_MODES.indexOf(normalized);
++    return VIEW_MODES[(index + 1) % VIEW_MODES.length];
++}
++
++/**
++ * The flag writes that realize a view. `subagentRows` is omitted for `fold`:
++ * folding must not rewrite the rows preference the user picked.
++ *
++ * @param {'todos'|'cards'|'fold'} mode - Target view.
++ * @returns {{todoCollapsed: boolean, subagentRows?: boolean}} Runtime writes.
++ */
++export function viewModeFlags(mode) {
++    if (mode === 'fold')
++        return { todoCollapsed: true };
++    if (mode === 'cards')
++        return { todoCollapsed: false, subagentRows: false };
++    return { todoCollapsed: false, subagentRows: true };
++}
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -48,6 +48,8 @@
+ import { PromptInput } from '../components/PromptInput.js';
+ import { PromptEditorLayer } from '../components/PromptEditor.js';
+ import { GoalTodoPanel } from '../components/GoalTodoPanel.js';
++// dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: pure view-cycle transitions.
++import { currentViewMode, nextViewMode, viewModeFlags } from '../components/Chat/subagentViewMode.js';
+ import { AutoRecapRow } from '../components/AutoRecapRow.js';
+ import { BalanceReportRow } from '../components/BalanceReportRow.js';
+ import { LoadedContextPanel } from '../components/LoadedContextPanel.js';
+@@ -514,6 +516,19 @@
+      * lines/duplicates; the folded 1-3 line preview keeps the essentials.
+      */
+     const [todoCollapsed, setTodoCollapsed] = React.useState(true);
++    // dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: one key walks the panel
++    // through todos → cards → fold. `statusBar.subagentRows` stays the source
++    // of the todos/cards split (the same flag the /settings hub owns), so no
++    // new runtime state is introduced; the write is in-memory only — the
++    // on-disk config is never touched by the cycle.
++    const cycleGoalTodoView = () => {
++        const rows = channel.statusBar?.subagentRows;
++        const next = nextViewMode(currentViewMode(todoCollapsed, rows), rows);
++        const flags = viewModeFlags(next);
++        setTodoCollapsed(flags.todoCollapsed);
++        if (flags.subagentRows !== undefined && rows !== flags.subagentRows)
++            channel.setStatusBar?.({ subagentRows: flags.subagentRows });
++    };
+     const [thinkingVisible, setThinkingVisible] = React.useState(true);
+     /** ctrl+r history-search entries (loaded on open, persists). */
+     const [historyEntries, setHistoryEntries] = React.useState([]);
+@@ -3265,10 +3280,11 @@
+             event.stopImmediatePropagation();
+         }
+         else if (actionMatches('todoFold', input, key)) {
+-            // Fold/unfold the GoalTodoPanel todo section (default Ctrl+Q) — works
+-            // mid-turn too: the collapsed line keeps the done/total count and the
+-            // live task preview, so long todo lists stop crowding the prompt.
+-            setTodoCollapsed(previous => !previous);
++            // dsh-overrides 84: one key cycles the panel view — todos →
++            // compact cards → folded (default Ctrl+Q). Works mid-turn too: the
++            // folded line keeps the done/total count and the live task
++            // preview, so long todo lists stop crowding the prompt.
++            cycleGoalTodoView();
+             // Consume: same readline-shadowing rule as dashboard/showAll above.
+             event.stopImmediatePropagation();
+         }
+@@ -3552,7 +3568,7 @@
+                                 // the animated chars/4 estimate, matching the classic
+                                 // spinner's counter (the suffix used raw chars before,
+                                 // inflating the reading next to a real upload number).
+-                                suffix: `${lastUploadTokens > 0 ? ` · ↑ ${formatTokens(lastUploadTokens)}` : ''} · ↓ ${formatTokens(Math.round(channel.responseChars / 4))} tokens` }) })) : (_jsx(WorkingSpinner, { spinnerStyle: channel.spinnerPrefs?.main, verbs: channel.spinnerVerbs, mode: channel.spinnerMode, hasActiveTools: channel.activeToolCount > 0, responseLengthRef: responseLengthRef, uploadTokensRef: uploadTokensRef, loadingStartTimeRef: loadingStartTimeRef, totalPausedMsRef: totalPausedMsRef, pauseStartTimeRef: pauseStartTimeRef, thinkingStatus: thinkingStatus }))) : null }), _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, onToggle: () => setTodoCollapsed(previous => !previous) }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
++                                suffix: `${lastUploadTokens > 0 ? ` · ↑ ${formatTokens(lastUploadTokens)}` : ''} · ↓ ${formatTokens(Math.round(channel.responseChars / 4))} tokens` }) })) : (_jsx(WorkingSpinner, { spinnerStyle: channel.spinnerPrefs?.main, verbs: channel.spinnerVerbs, mode: channel.spinnerMode, hasActiveTools: channel.activeToolCount > 0, responseLengthRef: responseLengthRef, uploadTokensRef: uploadTokensRef, loadingStartTimeRef: loadingStartTimeRef, totalPausedMsRef: totalPausedMsRef, pauseStartTimeRef: pauseStartTimeRef, thinkingStatus: thinkingStatus }))) : null }), _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: currentViewMode(todoCollapsed, channel.statusBar?.subagentRows), onToggle: cycleGoalTodoView }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
+                                 // An expanded auto recap collapses back to its dim row;
+                                 // a manual /recap closes outright.
+                                 if (recap.auto) {
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -7,6 +7,9 @@
+ import { parseRGB } from './Spinner/spinnerUtils.js';
+ import { breathingColor, effectEnabled, gradientText } from '../animationsMode.js';
+ import { t } from '../i18n.js';
++// dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: cards mode reuses the transcript
++// card's formatters (no second duration/token implementation to drift).
++import { formatElapsed, formatKt } from './Chat/SubagentMessage.js';
+ import { modLabel } from '../utils/modifiers.js';
+ import { effectiveCombos } from '../utils/keymap.js';
+ const todoFoldMod = () => (effectiveCombos('todoFold')[0]?.raw ?? 'ctrl+m').replace(/m$/, '');
+@@ -54,6 +57,23 @@
+     const seconds = Math.max(0, Math.floor(ms / 1000));
+     return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
+ }
++/** dsh-overrides 84: token total of a subagent row (`tokens.total`, else
++ *  input+output) — the same contract the transcript card's header uses. */
++function subagentTokenTotal(row) {
++    return row.tokens?.total ?? ((row.tokens?.input ?? 0) + (row.tokens?.output ?? 0));
++}
++/** dsh-overrides 84: elapsed ms of a row — settled rows freeze on their own
++ *  duration, running rows follow the cards clock. */
++function subagentElapsedMs(row, now) {
++    if (row.completedAt)
++        return row.durationMs ?? row.completedAt - row.startedAt;
++    return Math.max(0, now - row.startedAt);
++}
++/** dsh-overrides 84: one predicate for "this subagent is still working" —
++ *  the cards clock, the panel visibility and the card list share it. */
++function isLiveAgent(agent) {
++    return agent.status === 'running' || agent.status === 'starting';
++}
+ /**
+  * Compact goal chip for the status footer: phase glyph + rounds, colored by
+  * phase. `minimal` swaps the glyph for a text form, per the minimal-mode
+@@ -286,7 +306,28 @@
+     }
+     return (_jsx(Text, { color: color, wrap: "truncate", children: [fill, track] }));
+ }
+-export function GoalTodoPanel({ channel, collapsed = false, onToggle, }) {
++/**
++ * dsh-overrides 84: one compact two-line card for the panel's cards view —
++ * `◐ <label> · <done>/<total> · <duration> · <N>kt` plus the current
++ * sub-task (dim, single line). Same field order as the transcript card; the
++ * blank second line keeps the per-agent height at exactly 2 rows.
++ */
++function AgentCard({ card }) {
++    const header = [
++        _jsx(Text, { color: 'warning', children: card.glyph }, 'glyph'),
++        _jsx(Text, { children: ' ' }, 'gap'),
++        _jsx(Text, { bold: true, wrap: "truncate", children: card.label }, 'label'),
++    ];
++    card.meta.forEach((text, index) => {
++        header.push(_jsx(Text, { dimColor: true, children: ' · ' }, `sep-${index}`));
++        header.push(_jsx(Text, { dimColor: true, wrap: "truncate", children: text }, `meta-${index}`));
++    });
++    return _jsxs(Box, { flexDirection: "column", children: [
++            _jsx(Box, { flexDirection: "row", children: header }),
++            _jsx(Text, { dimColor: true, wrap: "truncate", children: card.current || ' ' }),
++        ] });
++}
++export function GoalTodoPanel({ channel, collapsed = false, onToggle, viewMode = 'todos', }) {
+     const goal = channel.goal;
+     const allTodos = channel.todos ?? [];
+     const doneCount = allTodos.filter(todo => todo.status === 'completed').length;
+@@ -315,6 +356,13 @@
+     // clock ticks down to zero keep-alive subscribers and stops.
+     const [glThemeName] = useTheme();
+     const [, headerTime] = useAnimationFrame(allTodos.length > 0 && (effectEnabled('todoProgressBar') || effectEnabled('headerGlimmer')) ? 120 : null);
++    // dsh-overrides 84: cards mode keeps its own 1s clock — the goal timer
++    // above freezes without an open goal, which is exactly when subagents may
++    // still be running. Subscribed only while cards are actually on screen.
++    const [, cardTime] = useAnimationFrame(viewMode === 'cards' &&
++        (channel.subagents ?? []).some(isLiveAgent)
++        ? 1000
++        : null);
+     React.useEffect(() => {
+         // Tick only while the goal is open; a complete goal freezes the last
+         // elapsed reading instead of counting past the finish line.
+@@ -344,7 +392,7 @@
+         // hidden (statusBar.subagentRows).
+         if (channel.statusBar?.subagentAutoExpand === false || channel.statusBar?.subagentRows === false)
+             return;
+-        const live = (channel.subagents ?? []).some(agent => agent.status === 'running' || agent.status === 'starting');
++        const live = (channel.subagents ?? []).some(isLiveAgent);
+         if (!live || SUBAGENT_AUTO_EXPANDED.has(channel))
+             return;
+         SUBAGENT_AUTO_EXPANDED.add(channel);
+@@ -359,15 +407,41 @@
+     // every press read as a no-op (the SOC KNOWN-ISSUE "collapse-back broken
+     // on completed todos", reg-07). The collapsed header is one dim line,
+     // not noise; the panel folds away only when the channel has no todos.
+-    const showTodoSection = allTodos.length > 0;
++    // dsh-overrides 84: in cards view the strip is meaningful on its own —
++    // delegation can run while the main todo list is empty.
++    const showTodoSection = allTodos.length > 0 || (viewMode === 'cards' && (channel.subagents ?? []).some(isLiveAgent));
+     if (goal === undefined && !showTodoSection)
+         return null;
+     // dsh-overrides 13: live subagents and their mirrored todos. The store
+     // keeps the last `todo/write` snapshot per child (subagents.js); the
+     // jobs counter mirrors the StatusLine chip minus kind==='subagent' —
+     // background subagents are already counted as agents.
+-    const liveAgents = (channel.subagents ?? []).filter(agent => agent.status === 'running' || agent.status === 'starting');
++    const liveAgents = (channel.subagents ?? []).filter(isLiveAgent);
+     const liveJobs = (channel.backgroundJobs ?? []).filter(job => (job.status === 'running' || job.status === 'stopping') && job.kind !== 'subagent');
++    // dsh-overrides 84: cards view — one two-line card per live subagent
++    // instead of the todo tree. Built here (not in the render branch) so the
++    // header counters and the card strip read the same snapshot.
++    const cardsMode = viewMode === 'cards';
++    const cardNow = cardTime || Date.now();
++    const agentCards = cardsMode
++        ? liveAgents.map((agent, index) => {
++            const progress = agent.todoProgress;
++            const meta = [];
++            if (progress !== undefined && progress.total > 0)
++                meta.push(`${progress.done}/${progress.total}`);
++            meta.push(formatElapsed(subagentElapsedMs(agent, cardNow)));
++            const kt = formatKt(subagentTokenTotal(agent));
++            if (kt !== null)
++                meta.push(kt);
++            return {
++                key: agent.agentId ?? `agent-${index}`,
++                glyph: agent.status === 'starting' ? '○' : '◐',
++                label: agent.label || agent.description || agent.anchorTodo || '',
++                meta,
++                current: typeof agent.currentTodo === 'string' ? agent.currentTodo : '',
++            };
++        })
++        : [];
+     // dsh-overrides 09: collapsed preview pair -- the live task (an
+     // in_progress row, else the first open one) on its own line, plus the
+     // next open row after it, so the folded panel stays a fixed 1-3 lines
+@@ -483,7 +557,7 @@
+     const rows = walkTree(combined, [], { mainCount: 0, merged: mergedRunning }, []);
+     return (_jsxs(Box, { flexDirection: "column", paddingLeft: 2, paddingRight: 2, children: [goal !== undefined && (_jsxs(Box, { flexDirection: "column", marginBottom: showTodoSection ? 1 : 0, children: [_jsxs(Box, { flexDirection: "row", width: "100%", children: [_jsx(Text, { color: "suggestion", children: "�� " }), _jsx(Box, { flexGrow: 1, flexShrink: 1, children: effectEnabled('headerTextGradient')
+                         ? _jsx(Text, { bold: true, wrap: "truncate", children: gradientText(String(goal.objective), now, gtpParseRGB(getTheme(glThemeName).suggestion) ?? { r: 133, g: 150, b: 190 }, gtpParseRGB(getTheme(glThemeName).claudeShimmer) ?? { r: 171, g: 194, b: 236 }, 2400) })
+-                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [collapsed ? '▸' : '▾', " "] }), _jsxs(Text, { dimColor: true, children: ["✓ "] }), _jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime }), subagentRowsOn && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " agents ", liveAgents.length] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · jobs ", liveJobs.length] })), _jsxs(Text, { dimColor: true, children: [" · ", t('goal-todo-fold-hint', { mod: todoFoldMod() })] })] }), collapsed && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 2, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), collapsed && next !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 2, children: _jsxs(Text, { dimColor: true, wrap: "truncate", children: ["→ ○ ", next.content] }) })), !collapsed && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
++                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [collapsed ? '▸' : '▾', " "] }), _jsxs(Text, { dimColor: true, children: ["✓ "] }), _jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime }), (subagentRowsOn || cardsMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " agents ", liveAgents.length] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · jobs ", liveJobs.length] })), _jsxs(Text, { dimColor: true, children: [" · ", t('goal-todo-view-hint', { mod: todoFoldMod() })] })] }), !cardsMode && collapsed && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 2, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), !cardsMode && collapsed && next !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 2, children: _jsxs(Text, { dimColor: true, wrap: "truncate", children: ["→ ○ ", next.content] }) })), !collapsed && cardsMode && (_jsx(Box, { flexDirection: "column", children: agentCards.map(card => _jsx(AgentCard, { card: card }, card.key)) })), !collapsed && !cardsMode && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
+                 // dsh-overrides 14: one flat row list from the tree walk.
+                 // Main rows keep the patch-13 look (dim branches, ● ○ ✓);
+                 // subagent rows are mist-rose with ◐ (works) / ○ (waits for
+--- a/lib/types/i18n.js
++++ b/lib/types/i18n.js
+@@ -578,6 +578,9 @@
+     // dsh-overrides 19: fold hint without the trailing 'm' (todoFold binds ctrl+q, not ctrl+m)
+     'help-fold-todos': { zh: '{{mod}} 折叠待办', en: '{{mod}} to fold todos' },
+     'goal-todo-fold-hint': { zh: '{{mod}} 折叠', en: '{{mod}} to fold' },
++    // dsh-overrides 84: the fold key now cycles the panel view — the header
++    // hint names the whole cycle so the next press is never a guess.
++    'goal-todo-view-hint': { zh: '{{mod}}：任务 → 卡片 → 折叠', en: '{{mod}}: tasks → cards → fold' },
+     // dsh-overrides 13: overflow line for mirrored subagent todos (GoalTodoPanel).
+     'goal-todo-agent-more': { zh: '+{{n}} 更多', en: '+{{n}} more' },
+     'help-commands-title': { zh: '命令：', en: 'commands:' },

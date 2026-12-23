@@ -1,0 +1,351 @@
+# Goal:      dsh-overrides 103 (PR.05.1) — авто-«дальше» при НЕРАСПОЗНАННОМ DSML.
+#            Relay, не преобразовавший DSML tool-call в tool_use, отдаёт
+#            разметку в ТЕКСТЕ ассистента; ход паркуется до ручного «дальше».
+#            Evidence: 56da1485 t8s6/t11s62, a2a3d0ff t1s24, 7032efc9 t1s18 —
+#            ПОЛНОСТЬЮ ЗАКРЫТЫЙ блок `<|DSML|tool_calls>` + `<|DSML|invoke>` +
+#            `<|DSML|parameter ...>`, turn/end completed, затем ручной ввод.
+#            TUI сам отправляет followup «continue» тем же путём, что набранное
+#            сообщение (deliverUserText → agent.followup), с guardAgent против
+#            /new|/resume, выигранного гонкой с доставкой.
+#            Бюджет — 3 авто-пинга подряд: «Auto-continue N/3», после
+#            исчерпания — «stopped after 3». Сбрасывают бюджет ТОЛЬКО реальный
+#            ввод владельца или шаг с tool_use; эхо собственного пинга (тоже
+#            user/message) бюджет не трогает и не рисует user-плашку — иначе
+#            лимит недостижим и сломанный relay зацикливается навсегда.
+#            Детектор: вырезать ```fenced``` и `inline code`; сработать на
+#            СТРУКТУРУ tool-call (<|DSML|tool_calls + <|DSML|invoke/parameter),
+#            либо на прежний висячий маркер без `>` на строке. Одиночное
+#            упоминание `<|DSML|tool_calls>` в прозе — не триггер. Replay
+#            детектор не вооружает; turn/start, aborted/interrupted и error
+#            чистят кандидата отдельно; фолбэк на settled-текст streaming-
+#            строки закрывает тихо оборванный стрим.
+# Family:    PR.05
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js
+# Marker:    DSH-DSML-AUTOPING
+# Evidence:  TG-DSH-DSML-AUTOPING-20261101; сессии 2026-11-01
+#            ~/.dsh/sessions/--home-oleg-xeon-Programms-Micro-utils-BonChat_parser--/
+#            {56da1485...,a2a3d0ff...,7032efc9...}: закрытый DSML-блок в тексте
+#            assistant, stop kind=stop, turn/end completed, далее ручное «дальше».
+#            tests/dsml-autoping.test.js: 26/26 pass на пропатченной копии;
+#            позитивный evidence-фикстур (closed block, hasToolUse=false) ping.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+# Updated:   2026-11-02 (review fixes: structure detector for closed evidence
+#            blocks, budget echo, D-6 guard, replay/clear, settled fallback)
+
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -732,6 +732,172 @@
+     return listSummaries(persistence);
+ }
+ /**
++ * dsh-overrides 103 (PR.05.1): unparsed DSML tool-call markup auto-continue.
++ *
++ * A relay that fails to parse a DSML tool call can deliver the complete
++ * markup block — `<|DSML|tool_calls>` + `<|DSML|invoke>` +
++ * `<|DSML|parameter ...>` — as assistant TEXT instead of a `tool_use` block;
++ * the session then parks until the owner types "continue". The channel sends
++ * that followup itself, bounded, through the same path a typed message takes.
++ *
++ * Detector contract: after dropping fenced/inline code, fire when the text
++ * carries a DSML tool-call STRUCTURE (a `tool_calls` header AND at least one
++ * `invoke`/`parameter` member) — that is the evidence signature even when
++ * every tag is properly closed. A lone `<|DSML|tool_calls>` mention in prose
++ * is not a structure and must not ping. The legacy dangling case (a marker
++ * with no `>` closing it on its line) still fires.
++ *
++ * Marker: DSH-DSML-AUTOPING
++ */
++export const DSML_AUTOPING_LIMIT = 3;
++export const DSML_AUTOPING_TEXT = 'Continue. Your previous message ended with unparsed DSML tool-call markup: that tool call was NOT executed. Re-issue the intended tool call now, and do not repeat the markup as plain text.';
++/** `<|DSML` / `</|DSML`, ASCII pipe plus the fullwidth form some relays emit. */
++const DSML_DANGLING_RE = /<\/?[|｜]DSML/g;
++/** Structural DSML tags (evidence: a full tool-call block delivered as text). */
++const DSML_TOOL_CALLS_RE = /<[|｜]DSML[|｜]\s*(?:calls|tool_calls)\b/;
++const DSML_STRUCTURE_RE = /<[|｜]DSML[|｜]\s*(?:invoke|parameter)\b/;
++/**
++ * Drop fenced code blocks (``` / ~~~) and inline code spans from `text` so a
++ * markup mention inside documentation or a code example cannot look like a
++ * broken live tool call. Deliberately regex-simple: an unbalanced backtick is
++ * treated as plain text rather than swallowing the rest of the reply.
++ */
++function stripCodeSegments(text) {
++    return text
++        .replace(/```[\s\S]*?```/g, '')
++        .replace(/~~~[\s\S]*?~~~/g, '')
++        .replace(/`[^`\n]*`/g, '');
++}
++/**
++ * True when `text` carries a DSML tool call the relay failed to parse:
++ * a full `tool_calls` + `invoke`/`parameter` structure (all tags may be
++ * properly closed — that is the observed failure), or a dangling marker whose
++ * line never closes it with `>`. Code segments are ignored.
++ * @param text - Assistant text of a settled turn (any string).
++ * @returns Whether unparsed DSML tool-call markup is present.
++ */
++export function hasUnparsedDsmlToolCall(text) {
++    if (typeof text !== 'string' || text.length === 0)
++        return false;
++    const scanned = stripCodeSegments(text);
++    if (DSML_TOOL_CALLS_RE.test(scanned) && DSML_STRUCTURE_RE.test(scanned))
++        return true;
++    DSML_DANGLING_RE.lastIndex = 0;
++    let match;
++    while ((match = DSML_DANGLING_RE.exec(scanned)) !== null) {
++        const lineEnd = scanned.indexOf('\n', match.index);
++        const lineTail = scanned.slice(match.index, lineEnd === -1 ? scanned.length : lineEnd);
++        if (!lineTail.includes('>'))
++            return true;
++    }
++    return false;
++}
++/**
++ * Budget + decision machine for the auto-continue pings. Kept separate from
++ * the event switch so its invariants are testable: a ping's OWN user/message
++ * echo must never call {@link noteOwnerMessage} — only real owner input
++ * restarts the budget, otherwise the limit is unreachable and a broken relay
++ * loops forever.
++ * @param options - `limit` (defaults to {@link DSML_AUTOPING_LIMIT}) and
++ *   `deliver(text, meta)`, invoked once per ping.
++ * @returns The folding state used by the session/event switch.
++ */
++export function createDsmlAutoPinger(options = {}) {
++    const limit = Number.isInteger(options.limit) && options.limit > 0 ? options.limit : DSML_AUTOPING_LIMIT;
++    const deliver = typeof options.deliver === 'function' ? options.deliver : () => { };
++    let attempts = 0;
++    let lastAssistantText = '';
++    return {
++        /** Remember the sealed assistant text of a completed step. */
++        noteAssistant(text, hasToolUse) {
++            // A step that actually executed a tool call is healthy work: the
++            // model recovered by itself, and any markup in its prose is moot.
++            if (hasToolUse) {
++                attempts = 0;
++                lastAssistantText = '';
++                return;
++            }
++            lastAssistantText = typeof text === 'string' ? text : '';
++        },
++        /** Drop the pending candidate (turn/start, abort, cancel). */
++        clearAssistantText() {
++            lastAssistantText = '';
++        },
++        /** The owner sent a real message: restart the budget. */
++        noteOwnerMessage() {
++            attempts = 0;
++            lastAssistantText = '';
++        },
++        get attempts() {
++            return attempts;
++        },
++        /**
++         * Decide what a completed turn should do. Prefers the sealed
++         * assistant/message text and falls back to the settled streaming row
++         * when a silently truncated stream never sealed a message.
++         * @param settledText - Text of the streaming row settled at turn/end.
++         * @returns `{ action: 'none' | 'ping' | 'stop', notice? }`.
++         */
++        turnEnded(settledText) {
++            const text = lastAssistantText !== ''
++                ? lastAssistantText
++                : (typeof settledText === 'string' ? settledText : '');
++            lastAssistantText = '';
++            if (!hasUnparsedDsmlToolCall(text))
++                return { action: 'none' };
++            if (attempts >= limit)
++                return { action: 'stop', limit, notice: `DSML auto-continue stopped after ${limit} attempts — type "continue" to resume` };
++            attempts += 1;
++            deliver(DSML_AUTOPING_TEXT, { attempt: attempts, limit });
++            return { action: 'ping', attempt: attempts, limit, notice: `Auto-continue ${attempts}/${limit}: unparsed DSML tool-call markup` };
++        },
++    };
++}
++/**
++ * Tracks the channel's own auto-ping messages so their user/message echo is
++ * not mistaken for owner input. Ids are the primary key; the fixed ping text
++ * is a fallback for hosts that re-stamp ids when the inbox claims a message.
++ * @param limit - Budget size; bounds the remembered-id set.
++ * @returns `remember(messageId)`, `consume(message)`, `pending`, `size`.
++ */
++export function createAutoPingEchoTracker(limit = DSML_AUTOPING_LIMIT) {
++    const ids = new Set();
++    let pending = 0;
++    return {
++        remember(messageId) {
++            if (typeof messageId !== 'string')
++                return;
++            ids.add(messageId);
++            pending += 1;
++            // Bounded: an echo that never lands must not leak ids forever.
++            if (ids.size > limit * 2)
++                ids.delete(ids.values().next().value);
++        },
++        consume(message) {
++            if (message === null || typeof message !== 'object')
++                return false;
++            if (ids.delete(message.id)) {
++                pending = Math.max(0, pending - 1);
++                return true;
++            }
++            const text = Array.isArray(message.content)
++                ? (message.content.find(block => block?.type === 'text')?.text ?? '').trim()
++                : '';
++            if (pending > 0 && text === DSML_AUTOPING_TEXT) {
++                pending -= 1;
++                return true;
++            }
++            return false;
++        },
++        get pending() {
++            return pending;
++        },
++        get size() {
++            return ids.size;
++        },
++    };
++}
++/**
+  * Create the live channel state for one agent session: replay the durable
+  * transcript, subscribe to the agent's events, and expose every TUI action.
+  * @internal
+@@ -1209,6 +1375,23 @@
+      * through this chain to keep the send order FIFO.
+      */
+     let sendChain = Promise.resolve();
++    // dsh-overrides 103 (PR.05.1): the auto-continue ping is delivered as a
++    // normal `{ kind: 'user' }` followup (the exact path a typed message
++    // takes, so every model/turn invariant holds), but its own user/message
++    // echo must NOT be mistaken for the owner typing: that would restart the
++    // budget and make the limit unreachable on a relay that never recovers.
++    // Echoes are matched by message id (with the fixed ping text as a
++    // fallback) and skipped in the render branch below.
++    const autoPingEchoTracker = createAutoPingEchoTracker();
++    const rememberAutoPingMessage = (messageId) => autoPingEchoTracker.remember(messageId);
++    const consumeAutoPingEcho = (message) => autoPingEchoTracker.consume(message);
++    const dsmlAutoPinger = createDsmlAutoPinger({
++        deliver: (text) => {
++            // Bind the session at schedule time; deliverUserText re-checks it
++            // before the send so a racing /new or /resume cannot receive it.
++            deliverUserText(text, 'followup', { guardAgent: agent, autoPing: true });
++        },
++    });
+     let stagedImageSequence = 0;
+     const stagedImages = new Map();
+     const clearStagedImages = () => {
+@@ -1221,13 +1404,29 @@
+      * never the file dump) and each resolved reference appends a model-facing
+      * attachment block. The pending preview tracks the typed text.
+      */
+-    const deliverUserText = (text, placement) => {
++    const deliverUserText = (text, placement, deliveryOptions = {}) => {
+         sendChain = sendChain.then(async () => {
++            // dsh-overrides 103 (PR.05.1): an auto-continue ping may queue
++            // behind a slow delivery (mention expansion, a parked decision)
++            // while the owner runs /new or /resume. Re-check the captured
++            // session before sending — the stale-agent D-6 guard for a
++            // delivery the channel originates itself.
++            const guardAgent = deliveryOptions.guardAgent;
++            if (guardAgent !== undefined && agent !== guardAgent) {
++                logForDebugging('submit: dropped stale delivery (session switched before send)');
++                return;
++            }
+             const expansion = await expandMentions(mentionFs(ctx), state.cwd, text, mentionAttachments(ctx), stagedImages);
++            if (guardAgent !== undefined && agent !== guardAgent) {
++                logForDebugging('submit: dropped stale delivery (session switched during mention expansion)');
++                return;
++            }
+             const message = createUserMessage({
+                 content: expansion.blocks,
+                 source: { kind: 'user' },
+             });
++            if (deliveryOptions.autoPing)
++                rememberAutoPingMessage(message.id);
+             // Track BEFORE the agent call: a synchronous throw inside
+             // followup/steer rolls the preview back; otherwise the inbox events
+             // retire it once the message is claimed or discarded.
+@@ -6512,6 +6711,19 @@
+         }
+         switch (event.type) {
+             case 'user/message': {
++                // dsh-overrides 103 (PR.05.1): every user-role message clears
++                // the pending dangling-DSML candidate. The budget restarts ONLY
++                // on the owner's own message: our auto-ping is itself a
++                // user/message, so treating its echo as owner input would make
++                // the limit unreachable. The echo's bubble is suppressed too —
++                // the notice row is the visible surface, and lastUserText stays
++                // the owner's words.
++                const autoPingEcho = consumeAutoPingEcho(event.data);
++                dsmlAutoPinger.clearAssistantText();
++                if (autoPingEcho)
++                    break;
++                if (event.data.source.kind === 'user')
++                    dsmlAutoPinger.noteOwnerMessage();
+                 // Compaction checkpoint: `source = { kind: 'plugin', plugin:
+                 // 'compact' }` (dsh-compact's COMPACT_CHECKPOINT_SOURCE). CC shows
+                 // the framed summary after /compact; render it as a Divider title +
+@@ -6638,6 +6850,11 @@
+                     break;
+                 handledAssistantMessages.add(event.seq);
+                 const text = textOf(event.data.message.content);
++                // dsh-overrides 103 (PR.05.1): remember the sealed step text for
++                // the dangling-DSML detector. Replay must not arm it — a resumed
++                // transcript's old markup is history, not a live broken turn.
++                if (!replaying)
++                    dsmlAutoPinger.noteAssistant(text, event.data.message.content.some(block => block.type === 'tool_use'));
+                 // Replay without chunk deltas (prepareReplayEvents drops settled
+                 // ones): rebuild the reasoning row from the sealed message's
+                 // reasoning blocks. Replay-only — gated on the `replaying` flag,
+@@ -6917,6 +7134,9 @@
+                 break;
+             }
+             case 'turn/start': {
++                // dsh-overrides 103 (PR.05.1): a new turn supersedes any
++                // assistant text remembered from the previous one.
++                dsmlAutoPinger.clearAssistantText();
+                 cancelInFlight = false;
+                 state.cancelPending = false;
+                 state.working = true;
+@@ -6934,6 +7154,12 @@
+                 break;
+             }
+             case 'turn/end': {
++                // dsh-overrides 103 (PR.05.1): capture the live streaming row
++                // before settleStreaming drops the handle — a silently
++                // truncated stream may never seal an assistant/message, so this
++                // text is the detector's fallback. (The session/event caller
++                // emits after renderEvent; the auto-continue path must not.)
++                const settledStreamingText = streaming?.text ?? '';
+                 cancelInFlight = false;
+                 state.cancelPending = false;
+                 settleStreaming();
+@@ -6961,9 +7187,19 @@
+                 const reason = event.data.reason;
+                 if (reason.kind === 'completed') {
+                     checkContextWarning();
++                    if (!replaying) {
++                        const decision = dsmlAutoPinger.turnEnded(settledStreamingText);
++                        if (decision.notice !== undefined) {
++                            state.rows.push({ id: nextRowId, kind: 'notice', text: decision.notice });
++                            nextRowId += 1;
++                        }
++                    }
+                     break;
+                 }
+                 if (reason.kind === 'aborted' || reason.kind === 'interrupted') {
++                    // dsh-overrides 103 (PR.05.1): an aborted/interrupted turn
++                    // has no reviewable assistant text left to auto-continue.
++                    dsmlAutoPinger.clearAssistantText();
+                     // `Agent.cancel()` closes the turn as `aborted`; `interrupted`
+                     // only appears for crash-orphaned turns. Claude Code renders both
+                     // user-interruption paths as a distinct dim row.
+@@ -6980,6 +7216,9 @@
+                 // rule across rows. cleanRenderText is the render-path single-line
+                 // contract (sessionTree's preview() folds likewise for the tree).
+                 const detail = reason.kind === 'error' ? cleanRenderText(reason.error.message, NOTICE_CELLS) : '';
++                // dsh-overrides 103 (PR.05.1): a non-completed end drops the
++                // dangling-DSML candidate (turn error text is not assistant prose).
++                dsmlAutoPinger.clearAssistantText();
+                 state.rows.push({ id: nextRowId, kind: 'notice', text: `turn ${reason.kind}${detail ? ` · ${detail}` : ''}` });
+                 nextRowId += 1;
+                 // DSH-TURN-ERROR-TOAST-ONCE: the notice row above is the ONE

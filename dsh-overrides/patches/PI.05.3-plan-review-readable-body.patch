@@ -1,0 +1,130 @@
+# Goal:      Plan review панель: длинный план читается ЦЕЛИКОМ и при этом
+#            остаётся навигация по вопросам. Симптомы юзера 2026-11-02:
+#            (1) «по прежнему не читается план из режима планирования» —
+#            компактный бюджет плана (terminalRows - 12 chrome - optionRows -
+#            scrollHint) на коротком терминале (71x23) оставлял телу плана
+#            ~4 строки из 185 — план нечитаем;
+#            (2) «нет указателей и не работают стрелки для перемещения
+#            (назад) между вопросами опроса» — в full-plan виде строки
+#            решений скрывались (!expanded), маркер ❯ пропадал, а
+#            `if (expanded) return;` глушил стрелки ↑/↓.
+#            Фикс PI.05.3:
+#            - если план не помещается в компактный бюджет И бюджет ниже
+#              читаемого порога (MIN_BODY_READABLE=8), панель открывается в
+#              full-plan виде (как Ctrl+O) — план занимает вьюпорт;
+#            - в full-plan виде строки решений ОСТАЮТСЯ на экране
+#              (decisionStripRows зарезервированы под них), поэтому маркер ❯
+#              виден и стрелки ↑/↓ продолжают перемещать выбор (с wrap);
+#            - выбранный пункт выделяется ЦВЕТОМ + маркером ❯, БЕЗ bold
+#              (требование юзера; согласовано с задачей no-bold task 23).
+#            Поведение не меняется, когда план помещается или терминал
+#            достаточно высокий.
+# Family:    PI.05
+# Status:    live
+# Files:     lib/types/components/questions/PlanReviewPanel.js
+# Marker:    DSH-PLAN-REVIEW-READABLE-BODY
+# Marker:    DSH-PLAN-REVIEW-OPTIONS-VISIBLE
+# Evidence:  geometry-trace 2026-11-02 20:00:57Z..20:13:57Z (71x23, inline):
+#            scroll[1] innerHeight=4 scrollHeight=185 scrollTop=0 — тело плана
+#            4 строки на 185-строчный план. Headless-репро на live после
+#            PI.05.3 (71x23): видно 4 шага плана (12 обёрнутых строк) + маркер
+#            ❯ + строки решений; ↑/↓ перемещают выбор, ↑ с первого пункта
+#            уходит на строку feedback (wrap). Сьют
+#            tests/plan-review-readable-body.test.mjs: 8/8 pass.
+# Upstream:  not-applicable
+# Added:     2026-11-03
+--- a/lib/types/components/questions/PlanReviewPanel.js
++++ b/lib/types/components/questions/PlanReviewPanel.js
+@@ -17,6 +17,9 @@
+  */
+ // DSH-PLAN-REVIEW-FULL-PLAN — PgUp/PgDn scroll the plan, Ctrl+O full-view
+ // (dsh-overrides 89).
++// DSH-PLAN-REVIEW-READABLE-BODY + DSH-PLAN-REVIEW-OPTIONS-VISIBLE — a long
++// plan opens in the full view (readable body) while the decision rows stay on
++// screen with the pointer and up/down navigation (dsh-overrides 106).
+ import React from 'react';
+ import { t } from '../../i18n.js';
+ import { Box, Text, useBlink, useInput, ScrollBox, useTerminalSize } from '../../ui.js';
+@@ -38,9 +41,6 @@
+     const [feedback, setFeedback] = React.useState('');
+     const [cursor, setCursor] = React.useState(0);
+     const [error, setError] = React.useState(null);
+-    /** Ctrl+O: hide the question/decision rows and give the plan the whole
+-     *  viewport. Scrolling (PgUp/PgDn) still works in both modes. */
+-    const [expanded, setExpanded] = React.useState(false);
+     const { rows: terminalRows, columns } = useTerminalSize();
+     // Chat chrome (status line) + panel scaffolding (divider, question,
+     // spacings, hint) consume twelve rows before the plan body — same
+@@ -66,6 +66,28 @@
+     const detailLines = question.detail === undefined
+         ? 0
+         : question.detail.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(stringWidth(line) / bodyWidth)), 0);
++    // DSH-PLAN-REVIEW-READABLE-BODY (PI.05.3): a slit body is unreadable, so
++    // when a long plan cannot fit the compact budget AND that budget is below a
++    // readable floor, open in the full-plan view instead — the plan is what the
++    // user asked to read; the collapse hint tells them Ctrl+O returns to the
++    // options. Unchanged whenever the plan fits or the terminal is tall enough
++    // (the compact slit was ~5 rows on the user's 71x23 pane: two wrapped plan
++    // steps visible out of 185). Only fires when the full view really helps.
++    const MIN_BODY_READABLE = 8;
++    // DSH-PLAN-REVIEW-OPTIONS-VISIBLE (PI.05.3): the full-plan view keeps the
++    // decision rows on screen so the pointer stays visible and the up/down
++    // arrows keep moving between the questions (user report 2026-11-02: "нет
++    // указателей и не работают стрелки"). The decision strip costs the option
++    // rows plus one divider/space row; the plan body takes what is left.
++    const decisionStripRows = optionRows + 1;
++    const expandedViewHeight = Math.max(0, terminalRows - 7 - decisionStripRows);
++    const planNeedsFullView = question.detail !== undefined
++        && detailLines > baseDetailMax
++        && baseDetailMax < MIN_BODY_READABLE
++        && expandedViewHeight > baseDetailMax;
++    /** Ctrl+O: hide the question/decision rows and give the plan the whole
++     *  viewport. Scrolling (PgUp/PgDn) still works in both modes. */
++    const [expanded, setExpanded] = React.useState(planNeedsFullView);
+     // The scroll hint occupies its own marginTop (1 in the compact view, 0 when
+     // expanded) plus one text row. Charge both rows against the body budget,
+     // but only when at least one body row remains afterwards — otherwise the
+@@ -83,7 +105,7 @@
+     // 3). The body takes whatever is left, floored at zero: on a terminal of
+     // seven rows or fewer the panel physically cannot fit, the body is empty,
+     // and Ctrl+O has nothing to show beyond the collapse hint.
+-    const expandedHeight = Math.max(0, terminalRows - 7);
++    const expandedHeight = expandedViewHeight;
+     const bodyHeight = expanded ? expandedHeight : detailMax;
+     const planOverflows = detailLines > bodyHeight;
+     // The scroll hint must never render without its reserved row; when the
+@@ -179,9 +201,19 @@
+             event.stopImmediatePropagation();
+             return;
+         }
+-        // While the plan owns the viewport the decision rows are hidden — do
+-        // not let Enter/typing act on widgets the user cannot see.
++        // PI.05.3: in the full-plan view the decision rows stay visible, so the
++        // up/down arrows must keep moving between them (the pointer follows).
++        // Enter/typing stay suppressed — the plan owns the frame; Ctrl+O
++        // returns to the compact view to act on a choice.
+         if (expanded) {
++            if (key.upArrow) {
++                moveFocus(-1);
++                return;
++            }
++            if (key.downArrow) {
++                moveFocus(1);
++                return;
++            }
+             return;
+         }
+         if (inputFocused) {
+@@ -271,10 +303,10 @@
+         setFocusIndex(options.length);
+         setError(null);
+     };
+-    return (_jsxs(Box, { flexDirection: "column", marginTop: 1, paddingLeft: 2, paddingRight: 2, width: "100%", children: [_jsx(Divider, { color: "permission", title: ` ${question.header ?? t('plan-review-fallback-header')} ` }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [!expanded && _jsx(Text, { bold: true, wrap: "wrap", children: question.question }), question.detail !== undefined && bodyHeight > 0 && (_jsx(Box, { flexDirection: "column", marginTop: expanded ? 0 : 1, height: bodyHeight, flexShrink: 0, children: _jsx(ScrollBox, { ref: detailScrollRef, flexDirection: "column", flexGrow: 1, height: bodyHeight, children: _jsx(Markdown, { children: question.detail }) }) })), scrollHint !== null && (_jsx(Box, { marginTop: expanded ? 0 : 1, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: scrollHint }) }))] }), !expanded && _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [options.map((option, index) => {
++    return (_jsxs(Box, { flexDirection: "column", marginTop: 1, paddingLeft: 2, paddingRight: 2, width: "100%", children: [_jsx(Divider, { color: "permission", title: ` ${question.header ?? t('plan-review-fallback-header')} ` }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [!expanded && _jsx(Text, { bold: true, wrap: "wrap", children: question.question }), question.detail !== undefined && bodyHeight > 0 && (_jsx(Box, { flexDirection: "column", marginTop: expanded ? 0 : 1, height: bodyHeight, flexShrink: 0, children: _jsx(ScrollBox, { ref: detailScrollRef, flexDirection: "column", flexGrow: 1, height: bodyHeight, children: _jsx(Markdown, { children: question.detail }) }) })), scrollHint !== null && (_jsx(Box, { marginTop: expanded ? 0 : 1, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: scrollHint }) }))] }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [options.map((option, index) => {
+                         const focused = index === focusIndex;
+                         const isApprove = option.label === approveLabel;
+-                        return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(index), onMouseEnter: () => setHoverIndex(index), onMouseLeave: () => setHoverIndex(current => (current === index ? -1 : current)), backgroundColor: hoverIndex === index && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: focused, children: focused ? POINTER : ' ' }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1, children: [_jsxs(Text, { bold: focused, color: focused || isApprove ? 'claude' : undefined, wrap: "wrap", children: [index + 1, ". ", option.label] }), option.description !== undefined && (_jsx(Text, { dimColor: true, wrap: "wrap", children: option.description }))] })] }, option.label));
++                        return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(index), onMouseEnter: () => setHoverIndex(index), onMouseLeave: () => setHoverIndex(current => (current === index ? -1 : current)), backgroundColor: hoverIndex === index && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, children: focused ? POINTER : ' ' }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1, children: [_jsxs(Text, { color: focused || isApprove ? 'claude' : undefined, wrap: "wrap", children: [index + 1, ". ", option.label] }), option.description !== undefined && (_jsx(Text, { dimColor: true, wrap: "wrap", children: option.description }))] })] }, option.label));
+                     }), _jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: focusFeedbackRow, onMouseEnter: () => setHoverIndex(options.length), onMouseLeave: () => setHoverIndex(current => (current === options.length ? -1 : current)), backgroundColor: hoverIndex === options.length && !inputFocused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : undefined, bold: inputFocused, children: inputFocused ? POINTER : ' ' }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : 'suggestion', children: PENCIL }) }), _jsx(Box, { flexDirection: "row", marginLeft: 1, children: feedback === '' && !inputFocused ? (_jsx(Text, { ref: caretRef, dimColor: true, children: t('plan-review-feedback-placeholder') })) : (_jsxs(_Fragment, { children: [_jsx(Text, { wrap: "wrap", children: feedback.slice(0, cursor) }), inputFocused
+                                             ? _jsx(Text, { ref: caretRef, inverse: caretBlinkOn, children: cursorChar })
+                                             : null, _jsx(Text, { wrap: "wrap", children: feedback.slice(inputFocused ? cursor + 1 : cursor) })] })) })] })] }), !expanded && error !== null && (_jsx(Box, { marginTop: 1, children: _jsx(Text, { color: "error", children: error }) })), !expanded && _jsx(Box, { marginTop: 1, children: _jsx(Text, { dimColor: true, children: t('plan-review-hint') }) })] }));

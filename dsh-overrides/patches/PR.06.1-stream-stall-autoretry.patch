@@ -1,0 +1,697 @@
+# Goal:      dsh-overrides PR.06.1 — авто-ретрай ТОГО ЖЕ запроса при тихом
+#            обрыве стрима. Core llm-retry реагирует только на
+#            agent/request-error; ход, закрытый `completed` без ответа
+#            (нет sealed-текста и tool_use), а также исчерпанные ретраи
+#            idle-timeout/transport-класса умирают молча. TUI сам повторяет
+#            последний запрос владельца как followup, ограниченно.
+#            Триггеры — декларативный список данных (владелец добавляет свои):
+#            STREAM_STALL_TRIGGERS = [{ id, description, match(ctx),
+#            requiresNoContent? }]; добавить триггер = одна запись (или
+#            registerStreamStallTrigger в рантайме) + тест, движок не правится.
+#            НЕ ретраются (жёсткий deny-список) и через allow не расширяются:
+#            Esc/C-c (aborted.reason.kind=user), 400/401/403, context overflow,
+#            disposed, crash-interrupted. DSML-случай отдельно: им владеет
+#            PR.05.1 — канал передаёт dsmlHandled=true (детектор DSML не слит
+#            с авто-ретраем). Сломанный/неизвестный matcher пропускается —
+#            остальные триггеры продолжают работать. Deny-список
+#            STREAM_STALL_DENY_LIST проверяется ПЕРЕД allow и всегда
+#            побеждает; с allow не смешивается.
+#            Бюджет: N=3 (DSH_STREAM_RETRY_ATTEMPTS 1..5), backoff 2s/4s/8s;
+#            optional wall-clock cap из DSH_RETRY_BUDGET_MIN. Эхо собственного
+#            ретрая бюджет не сбрасывает; сброс — только реальный ввод
+#            владельца. Уведомление — однострочный notice-row «Retry k/N».
+#            PR.05.1 не тронут.
+#            D-b1 (TG-DSH-BUGS-P2-20261221): turn/end reason `max-tokens`
+#            (provider stop_reason=length) is a stall trigger too — the answer
+#            was cut at the output limit, so the SAME request repeats after
+#            whatever partial answer exists (deliberately no requiresNoContent
+#            gate). Budget/backoff/notice are the shared PR.06.1 ones.
+# Family:    PR.06
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js,
+#            lib/types/dsh-adapter/streamStallRetry.js (new)
+# Marker:    DSH-STREAM-STALL-RETRY
+# Require:   lib/types/dsh-adapter/streamStallRetry.js :: id: 'turn-max-tokens'
+# Evidence:  TG-DSH-STREAM-RETRY-20261102; tests/stream-stall-retry.test.js
+#            35/35 pass на пропатченной копии; red до патча
+#            (ERR_MODULE_NOT_FOUND на streamStallRetry.js).
+#            D-b1: tests/stream-stall-retry.test.js 42/42 (max-tokens кейсы
+#            red до триггера: classify retry=false, повтора нет).
+# Upstream:  not-applicable
+# Added:     2026-11-02
+
+--- /dev/null
++++ b/lib/types/dsh-adapter/streamStallRetry.js
+@@ -0,0 +1,491 @@
++/**
++ * dsh-overrides PR.06.1 — bounded auto-retry of the SAME request when a
++ * provider stream stalls.
++ *
++ * A stalled stream often surfaces as a *quiet* turn end: the turn closes
++ * `completed` with no sealed assistant content and no tool call, or the turn
++ * fails with an idle-timeout / transport-class code (STREAM_CLOSED,
++ * EMPTY_RESPONSE, TIMEOUT, TRANSPORT, SERVER, RATE_LIMIT), the turn is
++ * aborted by something other than the owner (session switch, parent, hook),
++ * or the turn is cut at the output-token limit (`turn/end` reason
++ * `max-tokens`, provider stop_reason=length). The max-tokens family carries a
++ * partial answer by design, so its trigger has no `requiresNoContent` gate —
++ * the point is to CONTINUE the same request, not to detect an empty turn.
++ * The core llm-retry seam only reacts to `agent/request-error` failures, so a
++ * completed empty turn — and a failure whose retries are already exhausted —
++ * dies silently. This controller re-sends the owner's LAST request text as a
++ * followup, through the channel's normal user-message path.
++ *
++ * Trigger model (declarative — edit DATA, not the engine):
++ * - `STREAM_STALL_TRIGGERS` is the extensible ALLOW list. Each entry is
++ *   `{ id, description, match(ctx), requiresNoContent? }`. Adding a new stall
++ *   trigger = append one entry (or call `registerStreamStallTrigger` at
++ *   runtime) + one test; `classifyStreamStall` needs no edit. A trigger whose
++ *   matcher throws or returns false is simply skipped, so a bad/unknown entry
++ *   never breaks the ones already registered.
++ * - `STREAM_STALL_DENY_LIST` is the HARD deny list, evaluated first and
++ *   always winning: owner cancel (Esc/C-c), 400/401/403, context overflow,
++ *   session disposal, crash-repair `interrupted`. These are never retried and
++ *   are deliberately kept out of the allow list.
++ *
++ * Non-negotiable boundaries:
++ * - The request route is untouched: no provider/model/channel switch here.
++ *   The owner's switcher is the only thing that switches providers.
++ * - Never retried: the owner's cancel (Esc/C-c, `aborted.reason.kind=user`),
++ *   auth / invalid-request (400/401/403), context overflow, crash-orphaned
++ *   `interrupted`, and the unparsed-DSML case — PR.05.1 owns that turn and
++ *   the channel only consults this controller when PR.05.1 declined.
++ * - The retry's own user/message echo must never reset the budget, otherwise
++ *   the limit is unreachable and a broken relay loops forever.
++ *
++ * Budget: N attempts (default 3; `DSH_STREAM_RETRY_ATTEMPTS` may set 1..5)
++ * with exponential backoff 2s..8s. An optional wall-clock cap reuses the
++ * existing `DSH_RETRY_BUDGET_MIN` minutes knob: when set, a retry chain older
++ * than that window stops. Attempts restart only on real owner input.
++ *
++ * Marker: DSH-STREAM-STALL-RETRY
++ * @module dsh-adapter/stream-stall-retry
++ */
++
++/** Default number of automatic retries after the first stalled turn. */
++export const STREAM_STALL_RETRY_LIMIT = 3;
++/** First backoff delay; doubles per attempt up to the cap. */
++export const STREAM_STALL_RETRY_BASE_DELAY_MS = 2000;
++/** Backoff cap, inside the requested 2s..8s band. */
++export const STREAM_STALL_RETRY_MAX_DELAY_MS = 8000;
++
++/** Failure codes worth another request; auth/context/400 codes are absent on purpose. */
++const RETRYABLE_ERROR_CODES = new Set([
++    'STREAM_CLOSED',
++    'EMPTY_RESPONSE',
++    'TIMEOUT',
++    'TRANSPORT',
++    'SERVER',
++    'RATE_LIMIT',
++]);
++/** Abort causes that may retry: the turn was interrupted by something other than the owner. */
++const ABORT_RETRY_CAUSES = new Set(['parent', 'hook']);
++
++/**
++ * Read a bounded integer from the environment without trusting it.
++ * @param name - Environment variable name.
++ * @param fallback - Value used when unset or malformed.
++ * @param min - Lower clamp.
++ * @param max - Upper clamp.
++ * @returns A finite integer inside [min, max].
++ */
++function envInt(name, fallback, min, max) {
++    const raw = process.env[name];
++    if (raw === undefined || raw === null || String(raw).trim() === '')
++        return fallback;
++    const value = Number(String(raw).trim());
++    if (!Number.isFinite(value))
++        return fallback;
++    return Math.min(max, Math.max(min, Math.trunc(value)));
++}
++
++/**
++ * True when a failure text names a stream idle timeout even if the adapter
++ * mapped it to a generic code.
++ * @param error - Structured failure (`{ message, code }`) or any value.
++ * @returns Whether the message names an idle timeout.
++ */
++function isIdleTimeoutFailure(error) {
++    const message = error !== null && typeof error === 'object' && typeof error.message === 'string'
++        ? error.message
++        : '';
++    return /idle[\s_-]*timeout|stream idle/i.test(message);
++}
++
++/**
++ * Flatten one `turn/end` reason into the flat shape the trigger matchers see.
++ * Kept small so a matcher never has to re-walk the nested session-log object.
++ * @param reason - `turn/end` reason as recorded in the session log.
++ * @returns `{ kind, error?, errorCode?, errorMessage, abortCause? }`.
++ */
++function buildStallContext(reason) {
++    if (reason === null || typeof reason !== 'object')
++        return { kind: 'unknown', errorMessage: '' };
++    const context = {
++        kind: reason.kind,
++        errorMessage: '',
++        error: undefined,
++        errorCode: undefined,
++        abortCause: undefined,
++    };
++    if (reason.kind === 'error' && reason.error !== null && typeof reason.error === 'object') {
++        context.error = reason.error;
++        context.errorCode = reason.error.code;
++        context.errorMessage = typeof reason.error.message === 'string' ? reason.error.message : '';
++    }
++    if (reason.kind === 'aborted' && reason.reason !== null && typeof reason.reason === 'object')
++        context.abortCause = reason.reason.kind;
++    return context;
++}
++
++/**
++ * Extensible ALLOW list of stall triggers. This is the one place to add a new
++ * retryable trigger: append `{ id, description, match(ctx), requiresNoContent? }`.
++ * `requiresNoContent` means "only a stall if the turn produced no answer".
++ * Order does not matter — the first matching entry wins.
++ */
++export const STREAM_STALL_TRIGGERS = [
++    {
++        id: 'completed-without-answer',
++        description: 'turn ended `completed` but produced no sealed text and no tool call',
++        requiresNoContent: true,
++        match: context => context.kind === 'completed',
++    },
++    {
++        id: 'turn-max-tokens',
++        description: 'turn ended at the output-token limit (stop_reason=length / finish max-tokens) — the answer was cut off; repeat the same request',
++        match: context => context.kind === 'max-tokens',
++    },
++    {
++        id: 'error-retryable-code',
++        description: 'turn failed with a retryable stream code (STREAM_CLOSED/EMPTY_RESPONSE/TIMEOUT/TRANSPORT/SERVER/RATE_LIMIT)',
++        match: context => context.kind === 'error' && RETRYABLE_ERROR_CODES.has(context.errorCode),
++    },
++    {
++        id: 'error-idle-timeout',
++        description: 'failure text names a stream idle timeout even under a generic code',
++        match: context => context.kind === 'error' && isIdleTimeoutFailure(context.error),
++    },
++    {
++        id: 'aborted-by-parent-or-hook',
++        description: 'turn aborted by the session parent or a hook, not by the owner',
++        match: context => context.kind === 'aborted' && ABORT_RETRY_CAUSES.has(context.abortCause),
++    },
++];
++
++/**
++ * HARD deny list, evaluated before the allow list and always winning. These
++ * are never retried and must not be mixed into `STREAM_STALL_TRIGGERS`.
++ */
++export const STREAM_STALL_DENY_LIST = [
++    {
++        id: 'owner-cancel',
++        description: 'Esc/C-c — aborted with reason.kind=user',
++        match: context => context.kind === 'aborted' && context.abortCause === 'user',
++    },
++    {
++        id: 'session-disposed',
++        description: 'session disposed mid-turn',
++        match: context => context.kind === 'aborted' && context.abortCause === 'disposed',
++    },
++    {
++        id: 'auth',
++        description: '401/403 — AUTH',
++        match: context => context.kind === 'error' && context.errorCode === 'AUTH',
++    },
++    {
++        id: 'invalid-request',
++        description: '400 — INVALID_REQUEST',
++        match: context => context.kind === 'error' && context.errorCode === 'INVALID_REQUEST',
++    },
++    {
++        id: 'context-overflow',
++        description: 'context window / maximum length exceeded',
++        match: context => context.kind === 'error'
++            && (context.errorCode === 'CONTEXT_WINDOW_EXCEEDED'
++                || /context (?:window|length)|maximum context/i.test(context.errorMessage)),
++    },
++    {
++        id: 'crash-interrupted',
++        description: 'crash-repair interrupted turn',
++        match: context => context.kind === 'interrupted',
++    },
++];
++
++/**
++ * Register an extra stall trigger at runtime. Invalid entries are ignored, so
++ * an unknown/half-built trigger never breaks the ones already present.
++ * @param trigger - `{ id, description, match(ctx) }`.
++ * @returns Whether the trigger was registered.
++ */
++export function registerStreamStallTrigger(trigger) {
++    if (trigger === null || typeof trigger !== 'object')
++        return false;
++    if (typeof trigger.id !== 'string' || trigger.id === '')
++        return false;
++    if (typeof trigger.match !== 'function')
++        return false;
++    STREAM_STALL_TRIGGERS.push(trigger);
++    return true;
++}
++
++/**
++ * Remove a previously registered trigger by id. Mostly for tests/hosts that
++ * install a trigger for one session.
++ * @param id - Trigger id to remove.
++ * @returns Whether anything was removed.
++ */
++export function unregisterStreamStallTrigger(id) {
++    const index = STREAM_STALL_TRIGGERS.findIndex(trigger => trigger.id === id);
++    if (index === -1)
++        return false;
++    STREAM_STALL_TRIGGERS.splice(index, 1);
++    return true;
++}
++
++/**
++ * First entry in `list` whose matcher accepts the context. A throwing matcher
++ * is treated as "no match" so one bad entry cannot poison classification.
++ * @param list - Trigger table (allow or deny).
++ * @param context - Flattened stall context.
++ * @returns The matching entry, or `undefined`.
++ */
++function firstMatching(list, context) {
++    for (const entry of list) {
++        if (typeof entry?.match !== 'function')
++            continue;
++        try {
++            if (entry.match(context) === true)
++                return entry;
++        }
++        catch {
++            // A malformed extension must not break classification of the rest.
++        }
++    }
++    return undefined;
++}
++
++/**
++ * Classify one turn ending.
++ * @param reason - `turn/end` reason as recorded in the session log.
++ * @returns `{ retry, requiresNoContent, trigger?, why }` — `requiresNoContent`
++ *   is true for a `completed` end, where a sealed answer means the turn was fine.
++ */
++export function classifyStreamStall(reason) {
++    const context = buildStallContext(reason);
++    const denied = firstMatching(STREAM_STALL_DENY_LIST, context);
++    if (denied)
++        return { retry: false, requiresNoContent: false, trigger: denied.id, why: `deny:${denied.id}` };
++    const allowed = firstMatching(STREAM_STALL_TRIGGERS, context);
++    if (allowed)
++        return {
++            retry: true,
++            requiresNoContent: allowed.requiresNoContent === true,
++            trigger: allowed.id,
++            why: allowed.id,
++        };
++    return { retry: false, requiresNoContent: false, why: context.kind ?? 'unknown' };
++}
++
++/**
++ * Resolve the retry attempt budget. Defaults to 3; callers may inject a
++ * limit (tests, embedders), otherwise `DSH_STREAM_RETRY_ATTEMPTS` (clamped
++ * 1..5) is honoured. The provider retry budget (`DSH_RETRY_BUDGET_MIN`) caps
++ * wall-clock duration separately.
++ * @returns Positive attempt limit.
++ */
++export function resolveStreamStallRetryLimit() {
++    return envInt('DSH_STREAM_RETRY_ATTEMPTS', STREAM_STALL_RETRY_LIMIT, 1, 5);
++}
++
++/**
++ * Resolve the optional wall-clock cap in milliseconds from the existing
++ * retry-budget knob. 0 means "no wall-clock cap".
++ * @returns Non-negative milliseconds.
++ */
++export function resolveStreamStallBudgetMs() {
++    return envInt('DSH_RETRY_BUDGET_MIN', 0, 0, 24 * 60) * 60000;
++}
++
++/**
++ * Budget + decision machine for stalled-stream retries. Kept free of channel
++ * state so its invariants are testable: attempts survive the retry turns and
++ * are reset only by {@link noteOwnerMessage}, never by the retry echo.
++ *
++ * @param options - `limit`, `deliver(text, meta)`, `schedule(fn, delayMs)`,
++ *   and `now()` are injectable for tests; `schedule` defaults to `setTimeout`.
++ * @returns The folding state used by the channel's event switch.
++ */
++export function createStreamStallRetry(options = {}) {
++    const limit = Number.isInteger(options.limit) && options.limit > 0
++        ? options.limit
++        : resolveStreamStallRetryLimit();
++    const deliver = typeof options.deliver === 'function' ? options.deliver : () => { };
++    const schedule = typeof options.schedule === 'function'
++        ? options.schedule
++        : (fn, delayMs) => { setTimeout(fn, delayMs); };
++    const now = typeof options.now === 'function' ? options.now : Date.now;
++    const clear = typeof options.clear === 'function' ? options.clear : (handle) => { clearTimeout(handle); };
++    let pendingHandle;
++    let attempts = 0;
++    let lastUserText = '';
++    let sealedContent = false;
++    let sawToolUse = false;
++    let firstAttemptAt;
++    let generation = 0;
++    const resetTurn = () => {
++        sealedContent = false;
++        sawToolUse = false;
++    };
++    /**
++     * Kill the pending backoff timer (if any) and invalidate its delivery:
++     * the handle is cleared AND the generation token moves, so the callback
++     * is dead twice over — no leak, no late fire.
++     */
++    const cancelPending = () => {
++        if (pendingHandle !== undefined) {
++            clear(pendingHandle);
++            pendingHandle = undefined;
++        }
++        generation += 1;
++    };
++    return {
++        /** The owner sent a real message: restart the chain and remember the request. */
++        noteOwnerMessage(text) {
++            cancelPending();
++            attempts = 0;
++            lastUserText = typeof text === 'string' ? text.trim() : '';
++            firstAttemptAt = undefined;
++            generation += 1;
++            resetTurn();
++        },
++        /** A new turn/step started; per-turn evidence restarts (budget does not). */
++        clearTurn() {
++            resetTurn();
++        },
++        /**
++         * Remember one sealed assistant step. Healthy work (any text or a
++         * tool call) marks the turn as answered; a retry chain stops because
++         * the next `turn/end` is no longer a stall, not because the budget
++         * was reset.
++         */
++        noteAssistant(text, hasToolUse) {
++            if (hasToolUse)
++                sawToolUse = true;
++            if (typeof text === 'string' && text.trim() !== '')
++                sealedContent = true;
++        },
++        /**
++         * Decide what a turn ending should do.
++         * @param input - `{ reason, settledText, dsmlHandled }`.
++         * @returns `{ action: 'none' | 'retry' | 'stop', notice?, attempt?, limit?, delayMs? }`.
++         */
++        turnEnded(input = {}) {
++            // Any turn end — a healthy completion, a stop decision, or the
++            // owner's Esc/C-c abort — first kills a retry that is still
++            // waiting in its backoff window. A cancelled turn must never be
++            // followed by a delayed re-send, whatever the timing.
++            cancelPending();
++            const reason = input.reason;
++            const classification = classifyStreamStall(reason);
++            if (!classification.retry)
++                return { action: 'none', why: classification.why };
++            // The quiet-truncation detector must not fire when the turn DID
++            // produce an answer, nor when PR.05.1 owns the DSML turn.
++            const settled = typeof input.settledText === 'string' && input.settledText.trim() !== '';
++            if (classification.requiresNoContent && (sealedContent || sawToolUse || settled))
++                return { action: 'none', why: 'turn-produced-content' };
++            if (input.dsmlHandled === true)
++                return { action: 'none', why: 'dsml-owned-by-pr05.1' };
++            if (lastUserText === '')
++                return { action: 'none', why: 'no-request-to-repeat' };
++            const budgetMs = resolveStreamStallBudgetMs();
++            if (budgetMs > 0 && firstAttemptAt !== undefined && now() - firstAttemptAt >= budgetMs)
++                return { action: 'stop', limit, notice: `Stream auto-retry stopped after ${Math.round(budgetMs / 60000)} min — send your request again` };
++            if (attempts >= limit)
++                return { action: 'stop', limit, notice: `Stream auto-retry stopped after ${limit} attempts — send your request again` };
++            attempts += 1;
++            firstAttemptAt ??= now();
++            const attempt = attempts;
++            const delayMs = Math.min(STREAM_STALL_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), STREAM_STALL_RETRY_MAX_DELAY_MS);
++            const token = ++generation;
++            const text = lastUserText;
++            pendingHandle = schedule(() => {
++                // A newer owner message, a newer decision, or a cancel()
++                // invalidates this scheduled retry; never deliver a stale
++                // request.
++                pendingHandle = undefined;
++                if (token !== generation)
++                    return;
++                deliver(text, { attempt, limit, reason: classification.why });
++            }, delayMs);
++            return {
++                action: 'retry',
++                attempt,
++                limit,
++                delayMs,
++                notice: `Retry ${attempt}/${limit}: stream ended without a completed answer · repeating the same request`,
++            };
++        },
++        get attempts() {
++            return attempts;
++        },
++        get limit() {
++            return limit;
++        },
++        /**
++         * Kill a pending backoff timer and invalidate its delivery. Called on
++         * every turn end (so an Esc/C-c abort or a stop decision can never be
++         * followed by a delayed re-send) and on fresh owner input. Safe to
++         * call when nothing is pending.
++         */
++        cancel() {
++            cancelPending();
++        },
++    };
++}
++
++/**
++ * Track the channel's own retry messages so their user/message echo is not
++ * mistaken for owner input. Ids are authoritative: `consume()` (id match)
++ * suppresses the echo's transcript bubble. The delivered text is a weaker
++ * signal — it IS the owner's request text, so an identical retype by the
++ * owner would false-positive — therefore `consumeByText()` only guards the
++ * retry budget (skips the budget reset) and never suppresses rendering. The
++ * tracked sets are bounded so an echo that never lands cannot leak memory.
++ * @param limit - Budget size used to bound the remembered set.
++ * @returns `remember(messageId, text)`, `consume(message)`,
++ *   `consumeByText(message)`, `pending`, `size`.
++ */
++export function createStreamRetryEchoTracker(limit = STREAM_STALL_RETRY_LIMIT) {
++    const ids = new Set();
++    const texts = [];
++    let pending = 0;
++    return {
++        remember(messageId, text) {
++            if (typeof messageId === 'string')
++                ids.add(messageId);
++            if (typeof text === 'string' && text !== '')
++                texts.push(text);
++            pending += 1;
++            while (ids.size > limit * 2 + 1)
++                ids.delete(ids.values().next().value);
++            while (texts.length > limit * 2 + 1)
++                texts.shift();
++        },
++        /** Authoritative echo check by message id; suppresses the bubble. */
++        consume(message) {
++            if (message === null || typeof message !== 'object')
++                return false;
++            if (typeof message.id !== 'string' || !ids.delete(message.id))
++                return false;
++            pending = Math.max(0, pending - 1);
++            return true;
++        },
++        /** Budget-only echo check by text; never used to suppress rendering. */
++        consumeByText(message) {
++            if (pending === 0 || message === null || typeof message !== 'object')
++                return false;
++            const text = Array.isArray(message.content)
++                ? (message.content.find(block => block?.type === 'text')?.text ?? '').trim()
++                : '';
++            const index = text !== '' ? texts.indexOf(text) : -1;
++            if (index === -1)
++                return false;
++            texts.splice(index, 1);
++            pending = Math.max(0, pending - 1);
++            return true;
++        },
++        get pending() {
++            return pending;
++        },
++        get size() {
++            return ids.size;
++        },
++    };
++}
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -3,6 +3,7 @@
+ import { isModelInvocable, isUserInvocable, renderSkillContent } from '@deepseek-ai/dsh-skill';
+ import { createUserMessage, MessageId, ReasoningEffortId, } from '@deepseek-ai/dsh-llm';
+ import { runSideQuestion, wrapSideQuestion } from './sideQuestion.js';
++import { createStreamStallRetry, createStreamRetryEchoTracker, } from './streamStallRetry.js';
+ import { isReservedCredentialRef } from './credentialRefGuard.js';
+ import { collectRecentActivity, parseRecapResponse, RECAP_RECENT_CHARS, wrapRecapPrompt } from './recap.js';
+ import { swallowNestedUpdateOverflow } from '../ink/update-overflow-guard.js';
+@@ -1392,6 +1393,23 @@
+             deliverUserText(text, 'followup', { guardAgent: agent, autoPing: true });
+         },
+     });
++    // dsh-overrides PR.06.1 (marker DSH-STREAM-STALL-RETRY): a stalled stream (turn ended without a completed
++    // answer, idle timeout, or a non-owner abort) repeats the OWNER'S LAST
++    // REQUEST through the same user-message path. The route is never touched —
++    // the provider switcher belongs to the owner. The retry's own user/message
++    // echo is tracked so it neither paints a second bubble nor resets the
++    // attempt budget (the DSML echo contract, kept separate on purpose).
++    const streamRetryEchoTracker = createStreamRetryEchoTracker();
++    const rememberStreamRetryMessage = (messageId, text) => streamRetryEchoTracker.remember(messageId, text);
++    const consumeStreamRetryEcho = (message) => streamRetryEchoTracker.consume(message);
++    const consumeStreamRetryEchoText = (message) => streamRetryEchoTracker.consumeByText(message);
++    const streamStallRetry = createStreamStallRetry({
++        deliver: (text) => {
++            // Guarded like the DSML ping: a session switch while the backoff
++            // runs drops the retry instead of feeding a different session.
++            deliverUserText(text, 'followup', { guardAgent: agent, streamRetry: true });
++        },
++    });
+     let stagedImageSequence = 0;
+     const stagedImages = new Map();
+     const clearStagedImages = () => {
+@@ -1427,6 +1445,8 @@
+             });
+             if (deliveryOptions.autoPing)
+                 rememberAutoPingMessage(message.id);
++            if (deliveryOptions.streamRetry)
++                rememberStreamRetryMessage(message.id, text);
+             // Track BEFORE the agent call: a synchronous throw inside
+             // followup/steer rolls the preview back; otherwise the inbox events
+             // retire it once the message is claimed or discarded.
+@@ -6719,11 +6739,24 @@
+                 // the notice row is the visible surface, and lastUserText stays
+                 // the owner's words.
+                 const autoPingEcho = consumeAutoPingEcho(event.data);
++                // dsh-overrides PR.06.1: the retry's own echo — same contract
++                // as the DSML ping. Id match is authoritative (suppresses the
++                // bubble); the text fallback only guards the retry budget,
++                // because the tracked text IS the owner's request and a real
++                // retype of it must still render and reach the agent.
++                const streamRetryEcho = consumeStreamRetryEcho(event.data);
++                const streamRetryTextEcho = streamRetryEcho ? false : consumeStreamRetryEchoText(event.data);
+                 dsmlAutoPinger.clearAssistantText();
+-                if (autoPingEcho)
++                streamStallRetry.clearTurn();
++                if (autoPingEcho || streamRetryEcho)
+                     break;
+-                if (event.data.source.kind === 'user')
++                if (event.data.source.kind === 'user' && !streamRetryTextEcho) {
+                     dsmlAutoPinger.noteOwnerMessage();
++                    // PR.06.1: remember the request text the retry repeats, and
++                    // restart its attempt budget. `firstTextOf` is the same
++                    // block the transcript bubble renders.
++                    streamStallRetry.noteOwnerMessage(firstTextOf(event.data.content));
++                }
+                 // Compaction checkpoint: `source = { kind: 'plugin', plugin:
+                 // 'compact' }` (dsh-compact's COMPACT_CHECKPOINT_SOURCE). CC shows
+                 // the framed summary after /compact; render it as a Divider title +
+@@ -6853,8 +6886,12 @@
+                 // dsh-overrides 104 (PR.05.1): remember the sealed step text for
+                 // the dangling-DSML detector. Replay must not arm it — a resumed
+                 // transcript's old markup is history, not a live broken turn.
+-                if (!replaying)
++                if (!replaying) {
+                     dsmlAutoPinger.noteAssistant(text, event.data.message.content.some(block => block.type === 'tool_use'));
++                    // PR.06.1: a sealed text block or a tool call means the
++                    // turn delivered work — a later `completed` is not a stall.
++                    streamStallRetry.noteAssistant(text, event.data.message.content.some(block => block.type === 'tool_use'));
++                }
+                 // Replay without chunk deltas (prepareReplayEvents drops settled
+                 // ones): rebuild the reasoning row from the sealed message's
+                 // reasoning blocks. Replay-only — gated on the `replaying` flag,
+@@ -7137,6 +7174,8 @@
+                 // dsh-overrides 104 (PR.05.1): a new turn supersedes any
+                 // assistant text remembered from the previous one.
+                 dsmlAutoPinger.clearAssistantText();
++                // PR.06.1: stall evidence is per turn; the retry budget is not.
++                streamStallRetry.clearTurn();
+                 cancelInFlight = false;
+                 state.cancelPending = false;
+                 state.working = true;
+@@ -7185,14 +7224,27 @@
+                     tpsTurnSampled = false;
+                 }
+                 const reason = event.data.reason;
++                /** PR.06.1: push the retry decision's one-line notice, if any. */
++                const pushRetryNotice = (notice) => {
++                    if (notice === undefined)
++                        return;
++                    state.rows.push({ id: nextRowId, kind: 'notice', text: notice });
++                    nextRowId += 1;
++                };
+                 if (reason.kind === 'completed') {
+                     checkContextWarning();
+                     if (!replaying) {
+                         const decision = dsmlAutoPinger.turnEnded(settledStreamingText);
+-                        if (decision.notice !== undefined) {
+-                            state.rows.push({ id: nextRowId, kind: 'notice', text: decision.notice });
+-                            nextRowId += 1;
+-                        }
++                        pushRetryNotice(decision.notice);
++                        // PR.06.1: only when PR.05.1 declined the turn. A
++                        // completed turn with a sealed answer/tool call never
++                        // reaches here either — the controller checks content.
++                        const stallDecision = streamStallRetry.turnEnded({
++                            reason,
++                            settledText: settledStreamingText,
++                            dsmlHandled: decision.action !== 'none',
++                        });
++                        pushRetryNotice(stallDecision.notice);
+                     }
+                     break;
+                 }
+@@ -7200,6 +7252,16 @@
+                     // dsh-overrides 104 (PR.05.1): an aborted/interrupted turn
+                     // has no reviewable assistant text left to auto-continue.
+                     dsmlAutoPinger.clearAssistantText();
++                    if (!replaying) {
++                        // PR.06.1: the owner's Esc/C-c (`reason.kind=user`) is
++                        // terminal; a parent/hook abort is not — repeat the
++                        // same request (the controller classifies the cause).
++                        const stallDecision = streamStallRetry.turnEnded({
++                            reason,
++                            settledText: settledStreamingText,
++                        });
++                        pushRetryNotice(stallDecision.notice);
++                    }
+                     // `Agent.cancel()` closes the turn as `aborted`; `interrupted`
+                     // only appears for crash-orphaned turns. Claude Code renders both
+                     // user-interruption paths as a distinct dim row.
+@@ -7221,6 +7283,18 @@
+                 dsmlAutoPinger.clearAssistantText();
+                 state.rows.push({ id: nextRowId, kind: 'notice', text: `turn ${reason.kind}${detail ? ` · ${detail}` : ''}` });
+                 nextRowId += 1;
++                if (!replaying) {
++                    // PR.06.1: after the core retry budget is exhausted, an
++                    // idle-timeout / transport-class failure still deserves one
++                    // more pass — as a fresh turn carrying the SAME request.
++                    // Auth (401), 400-class and context-overflow codes never
++                    // reach the deliverer (the controller classifies them out).
++                    const stallDecision = streamStallRetry.turnEnded({
++                        reason,
++                        settledText: settledStreamingText,
++                    });
++                    pushRetryNotice(stallDecision.notice);
++                }
+                 // DSH-TURN-ERROR-TOAST-ONCE: the notice row above is the ONE
+                 // surface for a turn error. Toasting the same text again
+                 // duplicated it in two sinks and, when the 8s toast expired,

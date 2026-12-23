@@ -1,0 +1,4 @@
+> stty size
+5 50
+> dsh --profile dsh-tui && echo "DSH_EX""ITED_OK" || echo "DSH_EX""ITED_FAIL"
+

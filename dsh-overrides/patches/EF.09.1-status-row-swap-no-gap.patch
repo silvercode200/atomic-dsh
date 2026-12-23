@@ -1,0 +1,356 @@
+# Goal:      no permanent blank band above the input frame; the footer owns
+#            exactly ONE fixed row below the input and transient content swaps
+#            into it (priority notice > status > activity > data).
+#            (1) The old footer working slot (Chat.js `height: 2` cell + the
+#            inner `marginTop: 1`) was an ALWAYS-MOUNTED 2-row reservation:
+#            2 blank rows while idle, 1 blank + the activity line while working
+#            — the user-visible 1-2 line gap between the last content row and
+#            the input frame, and the "new status pushes the bottom" push.
+#            It is removed: the area above the input frame is ZERO rows in
+#            every state.
+#            (2) The always-mounted notification slot in PromptInput.js
+#            (DSH-NOTICE-SLOT-ALWAYS-MOUNTED, height 1) was the remaining
+#            permanent blank row. It is REMOVED entirely: the toast now renders
+#            in StatusLine's single fixed row, so showing/dismissing it cannot
+#            change the footer height in any mode (inline or compact).
+#            (3) StatusLine is the compositor for that one row:
+#                notice (channel.notifications last) > status (WorkingSpinner
+#                with inlineRow while its STATUS_SHOW_MS=10000 window runs) >
+#                activity (working ActivityLine when statusBar.activity is on;
+#                intentionally displaced by the status window) > data row.
+#              statusActive is gated on hasStatusFields: with no data row the
+#              substitute is NOT painted (it would ADD a footer row). The row
+#              is a fixed height-1 overflow-hidden cell with a fixed-width
+#              inner box, so the slide never re-flows the fields.
+#            (4) statusKey = `${turnStart}:${spinnerMode}` — activeToolCount is
+#            excluded: a tool entering/leaving the turn must not restart the
+#            10 s window (the status text already reflects the tool count).
+#            (5) Swap entry/exit: state is adjusted DURING render (not in an
+#            effect), so the first committed frame already carries the slide;
+#            every row-kind change (status in, status out -> data in, toast
+#            in/out) runs the same <= 6 cols / 180 ms slide. animations:false
+#            (or reduced motion) keeps swapState null -> instant swap.
+#            (6) SpinnerAnimationRow gains `inlineRow` (marginTop 1 -> 0) so
+#            the standalone spinner keeps its transcript layout while the
+#            fixed status-bar cell does not inherit the leading blank row.
+# Family:    EF.09
+# Status:    live
+# Files:     lib/types/screens/Chat.js,
+#            lib/types/screens/StatusLine.js,
+#            lib/types/components/PromptInput.js,
+#            lib/types/components/WorkingSpinner.js,
+#            lib/types/components/Spinner/SpinnerAnimationRow.js
+# Marker:    DSH-STATUS-ROW-SWAP-NO-GAP
+# Evidence:  offline render (mount of the real Chat with a stub channel, ink
+#            root, 120x40) BEFORE (base104) -> AFTER (rev2):
+#            BEFORE: idle blanksAbove=3, working blanksAbove=1; status never
+#            owns the data row; toast does not trade the row; footer probes
+#            fail (RED 6/19).
+#            AFTER: blanksAbove=0 in idle/status/data; footer height 5 rows in
+#            idle == toast == toast dismissed == compact; status owns the row
+#            for 10 s then data returns; activeToolCount change does not
+#            restart it; activity takes the swap row after the window when
+#            statusBar.activity; no status row when hasStatusFields is false
+#            (footer 3 == 3); entry lead 107 -> 106, exit lead 8 -> 2;
+#            animations:false lead 1 == data lead (GREEN 19/19).
+#            tests/footer-jitter.test.js: 7/7 pass.
+# Upstream:  not-applicable
+# Added:     2026-11-02 (TG-DSH-NOGAP-STATUS-20261101)
+
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -55,7 +55,6 @@
+ import { LoadedContextPanel } from '../components/LoadedContextPanel.js';
+ import { StatusLine } from './StatusLine.js';
+ import { WorkingSpinner, useThinkingStatus } from '../components/WorkingSpinner.js';
+-import { ActivityLine, contextPressurePct } from '../components/ActivityLine.js';
+ import { ModelPicker } from '../components/ModelPicker.js';
+ import { PluginSceneBoundary } from '../components/PluginSceneBoundary.js';
+ import { SkillsPicker, SkillsPickerLoading } from '../components/SkillsPicker.js';
+@@ -200,6 +199,11 @@
+  */
+ let fallbackDialogStore;
+ let fallbackStatusStore;
++// DSH-STATUS-ROW-SWAP-NO-GAP: a NEW status (turn / spinner mode / tool count)
++// owns the status bar data row for STATUS_SHOW_MS, then the data row returns.
++// Time ticks do not reset the window. 10 s = long enough to read, short
++// enough that the usual data row is back for most of a long turn.
++const STATUS_SHOW_MS = 10_000;
+ export function Chat({ channel, questionStore, approvalStore, extensionDialogs, extensionStatus, extensionShortcuts, themeHost, onExit, onUpdate, onRestart, fullscreen = false, trajectorySeen: trajectorySeenProp, injectControllerRef, }) {
+     const writeRaw = React.useContext(TerminalWriteContext);
+     // Re-render whenever the channel mutates; rows/status are read fresh below.
+@@ -425,6 +429,8 @@
+      */
+     const [inlinePinned, setInlinePinned] = React.useState(false);
+     const inlineFooterRef = React.useRef(null);
++    // DSH-STATUS-ROW-SWAP-NO-GAP: status-hold window (see STATUS_SHOW_MS).
++    const statusHoldRef = React.useRef({ key: null, start: 0 });
+     // dsh-overrides 11 (review fix): flip rate-limit. This effect measures
+     // layout after EVERY commit (streaming appends to the same row, so row
+     // count does not change — a deps array would miss in-place growth), and
+@@ -3320,9 +3326,6 @@
+             event.stopImmediatePropagation();
+         }
+     });
+-    // Working-activity line (spinner slot): context-pressure prefix shares the
+-    // StatusLine thresholds (amber ≥ 80, red ≥ 95).
+-    const activityWarnPct = contextPressurePct(channel.lastUsage, channel.contextWindow);
+     // ── Interrupt lane ─────────────────────────────────────────────────────
+     // The approval and ask_user_question panels park the agent until the user
+     // answers, but they render inside the conversation layout — every screen
+@@ -3538,6 +3541,22 @@
+     // frame fills the pane so the input frame sits at the terminal foot
+     // (MKS4 bug-2). terminalRows <= 0 (degenerate) keeps the old
+     // unbounded flow instead of a zero-height frame.
++    // DSH-STATUS-ROW-SWAP-NO-GAP: the status bar data row is replaced by the
++    // animated spinning status for STATUS_SHOW_MS after each new turn/mode key.
++    // Chat already re-renders while working (wakeTick 120 ms), so the 10 s
++    // boundary is observed without an extra timer. The status element is
++    // single-row (inlineRow) because it renders in the fixed height-1 cell.
++    // The key excludes activeToolCount: a tool entering/leaving the turn must
++    // not restart the 10 s window (the status text already reflects the tool
++    // count). StatusLine additionally requires hasStatusFields before it swaps
++    // the data row — with no data row a substitute would ADD a footer row.
++    const statusKey = `${channel.turnStart}:${channel.spinnerMode}`;
++    if (statusHoldRef.current.key !== statusKey)
++        statusHoldRef.current = { key: statusKey, start: Date.now() };
++    const statusActive = channel.working === true && Date.now() - statusHoldRef.current.start < STATUS_SHOW_MS;
++    const statusRow = channel.working === true
++        ? _jsx(WorkingSpinner, { spinnerStyle: channel.spinnerPrefs?.main, verbs: channel.spinnerVerbs, mode: channel.spinnerMode, hasActiveTools: channel.activeToolCount > 0, responseLengthRef: responseLengthRef, uploadTokensRef: uploadTokensRef, loadingStartTimeRef: loadingStartTimeRef, totalPausedMsRef: totalPausedMsRef, pauseStartTimeRef: pauseStartTimeRef, thinkingStatus: thinkingStatus, inlineRow: true })
++        : null;
+     return (_jsxs(Box, { ref: wakeTickRef, backgroundColor: appBackground, flexDirection: "column", flexGrow: 1, width: "100%", justifyContent: "flex-end", ...(fullscreen || terminalRows <= 0 ? {} : { height: terminalRows, flexShrink: 0 }), children: [_jsxs(Box, { flexDirection: "row", flexGrow: channel.rows.length > 0 ? 1 : 0, flexShrink: 1, width: "100%", children: [_jsxs(ScrollBox, { ref: setHandle, flexDirection: "column", flexGrow: 1, flexShrink: 1, stickyScroll: true, maxViewportHeight: inlineScrollMaxHeight,
+                 // dsh-overrides 23: pinned-frame slack goes ABOVE the
+                 // transcript (content hugs the footer) — see ScrollBox's
+@@ -3573,22 +3592,13 @@
+                             return _jsx(ScrollbarGutter, { handle: handle, terminalWidth: terminalColumns });
+                         }
+                         return (_jsx(TimelineRail, { handle: handle, turns: timeline.turns, activeId: timeline.activeId, upId: timeline.upId, downId: timeline.downId, terminalWidth: terminalColumns, hoverEnabled: !promptSelectionActive, onRevealTurn: revealAndSeekRow }));
+-                    })()] }), _jsxs(Box, { ref: inlineFooterRef, flexDirection: "column", flexShrink: 0, children: [showPill && (_jsx(NewMessagesPill, { count: unseenCount, onClick: () => handle?.scrollToBottom() })), // dsh-overrides 48: the footer never changes height — the working slot
+-                        // (spinner OR activity line) is an ALWAYS-MOUNTED fixed-height cell
+-                        // (2 rows + overflow hidden): appearing/disappearing used to grow
+-                        // the footer by 2 (marginTop + the row) and flip the pin latch
+-                        // (footer-gap §3); idle renders the same 2 blank rows.
+-                        _jsx(Box, { height: 2, flexShrink: 0, overflow: "hidden", children: channel.working ?
+-                        (channel.activityEnabled &&
+-                            !channel.minimal &&
+-                            channel.workingActivity !== undefined &&
+-                            channel.workingActivity.line !== '' &&
+-                            channel.workingActivity.phase !== 'idle' ? (_jsx(Box, { marginTop: 1, children: _jsx(ActivityLine, { activity: channel.workingActivity, activityFrames: channel.activityFrames, warnPct: activityWarnPct, warnDanger: activityWarnPct !== undefined && activityWarnPct >= 95, 
+-                                // Upload = real tokens of the last request; download =
+-                                // the animated chars/4 estimate, matching the classic
+-                                // spinner's counter (the suffix used raw chars before,
+-                                // inflating the reading next to a real upload number).
+-                                suffix: `${lastUploadTokens > 0 ? ` · ↑ ${formatTokens(lastUploadTokens)}` : ''} · ↓ ${formatTokens(Math.round(channel.responseChars / 4))} tokens` }) })) : (_jsx(WorkingSpinner, { spinnerStyle: channel.spinnerPrefs?.main, verbs: channel.spinnerVerbs, mode: channel.spinnerMode, hasActiveTools: channel.activeToolCount > 0, responseLengthRef: responseLengthRef, uploadTokensRef: uploadTokensRef, loadingStartTimeRef: loadingStartTimeRef, totalPausedMsRef: totalPausedMsRef, pauseStartTimeRef: pauseStartTimeRef, thinkingStatus: thinkingStatus }))) : null }), _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: currentViewMode(todoCollapsed, channel.statusBar?.subagentRows), onToggle: cycleGoalTodoView }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
++                    })()] }), _jsxs(Box, { ref: inlineFooterRef, flexDirection: "column", flexShrink: 0, children: [showPill && (_jsx(NewMessagesPill, { count: unseenCount, onClick: () => handle?.scrollToBottom() })), // DSH-STATUS-ROW-SWAP-NO-GAP: the working row between the transcript and the
++                        // input frame is GONE. The area above the input is ZERO rows in every
++                        // state (idle / working / status), so the permanent 1-2 line gap — and
++                        // the bottom push when a new status was written into it — cannot exist.
++                        // The animated status now lives in the status bar data row (StatusLine
++                        // statusRow/statusActive below).
++                        _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: currentViewMode(todoCollapsed, channel.statusBar?.subagentRows), onToggle: cycleGoalTodoView }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
+                                 // An expanded auto recap collapses back to its dim row;
+                                 // a manual /recap closes outright.
+                                 if (recap.auto) {
+@@ -3622,7 +3632,7 @@
+                         // clock and shifting every row-count layout invariant.
+                         channel.agentViewRows !== undefined && backgroundAgentsNeedingInput > 0
+                             ? backgroundAgentsNeedingInput
+-                            : undefined, controllerRef: promptControllerRef })), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, wake: wakeBand === undefined
++                            : undefined, controllerRef: promptControllerRef })), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, statusRow: statusRow, statusActive: statusActive, wake: wakeBand === undefined
+                             ? undefined
+                             : {
+                                 band: wakeBand,
+--- a/lib/types/screens/StatusLine.js
++++ b/lib/types/screens/StatusLine.js
+@@ -5,7 +5,7 @@
+ import { getTheme } from '../theme.js';
+ import { stringWidth } from '../ink/stringWidth.js';
+ import { sweep } from '../components/shimmer.js';
+-import { breathingColor, effectEnabled, gradientBarFill } from '../animationsMode.js';
++import { animationsMode, breathingColor, effectEnabled, gradientBarFill } from '../animationsMode.js';
+ import { interpolateColor, parseRGB } from '../components/Spinner/spinnerUtils.js';
+ import { t } from '../i18n.js';
+ import { formatContextUsage, DEFAULT_STATUS_BAR, compactCwd, normalizePowerlineStyle, normalizeStatusBar, subCells } from '../tuiDisplayPrefs.js';
+@@ -550,7 +550,14 @@
+         return null;
+     return (_jsx(Box, { paddingX: 1, width: columns, flexShrink: 0, flexDirection: "row", justifyContent: "space-between", gap: 2, children: [_jsx(Box, { flexDirection: "row", gap: 2, overflow: "hidden", children: parts }, "sparks")] }));
+ }
+-export function StatusLine({ channel, selectionActive = false, helpOpen = false, wake, fullscreen = false, }) {
++// DSH-STATUS-ROW-SWAP-NO-GAP: the animated working status replaces the
++// status bar DATA ROW for STATUS_SHOW_MS, then the data row returns. The
++// swap is a short horizontal slide inside the SAME one-line cell (fixed
++// height-1 + overflow hidden), so the footer height never changes;
++// animations:false (or reduced motion) swaps instantly.
++const STATUS_SWAP_MS = 180;
++const STATUS_SWAP_COLS = 6;
++export function StatusLine({ channel, selectionActive = false, helpOpen = false, wake, fullscreen = false, statusRow = null, statusActive = false, }) {
+     const { columns } = useTerminalSize();
+     const [themeName] = useTheme();
+     const [hover, setHover] = React.useState(null);
+@@ -990,12 +997,85 @@
+     // to damage, and hover detail only works there anyway (AlternateScreen
+     // supplies the mouse tracking).
+     const mountSupplementalRow = fullscreen && showSupplementalRow;
++    // DSH-STATUS-ROW-SWAP-NO-GAP: the footer owns exactly ONE fixed row below
++    // the input frame — the status bar's data row. Transient content swaps
++    // INTO that same cell, priority: notice > status > activity > data. A
++    // toast or the working status therefore never adds a layout row, and the
++    // footer height is identical in every state (compact included).
++    //   - notice: the channel toast. It used to own a PromptInput slot; that
++    //     slot is gone, so showing/hiding a toast cannot grow the footer.
++    //   - status: the animated working status for its STATUS_SHOW_MS window.
++    //     Gated on hasStatusFields: with every status field disabled there is
++    //     no data row to replace, and substituting the status would ADD a row.
++    //   - activity: the working-activity line when `statusBar.activity` is on
++    //     (the line the removed Chat working slot used to own). It is
++    //     INTENTIONALLY displaced by the status window above; when the window
++    //     ends the activity returns to the cell until the turn ends.
++    //   - data: the configured model/cwd/ctx row.
++    const notice = channel.notifications?.[channel.notifications.length - 1] ?? null;
++    const noticeNode = notice !== null && typeof notice.text === 'string' && notice.text !== ''
++        ? _jsx(Box, { width: columns - 2, flexShrink: 0, flexDirection: "row", justifyContent: "flex-end", paddingLeft: 2, paddingRight: 1, overflow: "hidden", children: _jsx(Text, { color: notice.color, dimColor: !notice.color, wrap: "truncate", children: notice.text }) })
++        : null;
++    const statusVisible = statusActive && statusRow !== null && hasStatusFields;
++    const swapActivity = statusBar.activity && channel.working === true && activity !== undefined && activity.line !== '' && activity.phase !== 'idle';
++    const swapActivityNode = swapActivity
++        ? _jsx(ActivityLine, { activity: activity, activityFrames: channel.activityFrames, warnPct: contextPressurePct(usage, channel.contextWindow), warnDanger: (contextPressurePct(usage, channel.contextWindow) ?? 0) >= 95 })
++        : null;
++    const dataRowNode = hasStatusFields ? statusBar.compact ? (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownCompactFields, hoverProps: hoverProps }) }), showCtxBox ? (_jsx(Box, { flexShrink: 0, ...hoverProps('ctx'), children: _jsx(Text, { wrap: "truncate", children: ctxNode }) })) : null] })) : (powerlineHasContent && powerline !== undefined ? (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsxs(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: [_jsx(PowerlineChain, { segments: powerline.segments, plain: powerline.plain, sepWidth: powerline.sepWidth }), _jsx(Box, { flexShrink: 1, flexDirection: "row", overflow: "hidden", marginLeft: powerline.segments.length > 0 ? 1 : 0, children: _jsx(FieldLine, { parts: shownTailParts, hoverProps: hoverProps }) })] }), _jsx(Box, { justifyContent: "flex-end", flexShrink: 2, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownRightParts, hoverProps: hoverProps }) })] })) : (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownLeftFields, hoverProps: hoverProps }) }), _jsx(Box, { justifyContent: "flex-end", flexShrink: 2, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownRightFields, hoverProps: hoverProps }) })] }))) : null;
++    const rowKind = noticeNode !== null
++        ? 'notice'
++        : statusVisible
++            ? 'status'
++            : swapActivityNode !== null
++                ? 'activity'
++                : dataRowNode !== null
++                    ? 'data'
++                    : 'empty';
++    const rowContent = rowKind === 'notice'
++        ? noticeNode
++        : rowKind === 'status'
++            ? statusRow
++            : rowKind === 'activity'
++                ? swapActivityNode
++                : dataRowNode;
++    // Swap entry/exit: adjust state DURING render (not in an effect) so the
++    // first committed frame already carries the slide — the old effect-based
++    // version committed one frame at offset 0, then jumped to 6. The same
++    // slide now runs for EVERY row change (status in, status out -> data in,
++    // toast in/out), so entry and exit are symmetric. animations:false (or
++    // reduced motion) keeps swapState null -> instant swap, no slide.
++    const animateSwap = rowKind !== 'empty'
++        && animationsMode() !== 'off'
++        && process.env.DSH_TUI_REDUCED_MOTION !== '1';
++    const [swapState, setSwapState] = React.useState(null);
++    // Render-phase adjustment: set only on an actual row-kind change (or when
++    // animations turn off). Re-setting the SAME state during render would
++    // schedule render-phase updates forever (React "too many re-renders").
++    if (animateSwap) {
++        if (swapState === null || swapState.kind !== rowKind)
++            setSwapState({ kind: rowKind, start: Date.now() });
++    }
++    else if (swapState !== null) {
++        setSwapState(null);
++    }
++    const swapAnimating = swapState !== null && swapState.kind === rowKind
++        && Date.now() - swapState.start < STATUS_SWAP_MS;
++    const [swapClockRef] = useAnimationFrame(swapAnimating ? 50 : null);
++    const swapSlide = swapAnimating
++        ? Math.round((1 - (Date.now() - swapState.start) / STATUS_SWAP_MS) * STATUS_SWAP_COLS)
++        : 0;
++    // Fixed width inner box: the slide shifts the settled row instead of
++    // re-flowing it (a shrinking budget would drop/re-add fields mid-slide).
++    const rowNode = rowKind === 'empty'
++        ? null
++        : (_jsx(Box, { ref: swapClockRef, height: 1, overflow: "hidden", flexDirection: "row", paddingLeft: swapSlide, children: _jsx(Box, { width: columns - 2, flexShrink: 0, flexDirection: "row", overflow: "hidden", children: rowContent }) }));
++
+     // dsh-overrides 51: the FieldLine call sites below render the FITTED
+     // groups (the shown* lists from the budget block above).
+     const sparkRow = _jsx(SparkRow, { channel: channel, columns: columns });
+     return (_jsx(Box, { paddingX: 1, width: columns, flexShrink: 0, children: _jsxs(Box, { flexDirection: "column", width: "100%", children: [sparkRow, barVisible ? (_jsx(ContextBarView, { segments: channel.contextSegments, usedTokens: contextUsed ?? 0, contextWindow: channel.contextWindow ?? 0, width: barWidth, colors: barColors, onHover: segment => setHover(current => segment === null
+                         ? (current !== null && current.startsWith('segment:') ? null : current)
+-                        : `segment:${segment}`) })) : null, hasStatusFields ? statusBar.compact ? (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownCompactFields, hoverProps: hoverProps }) }), showCtxBox ? (_jsx(Box, { flexShrink: 0, ...hoverProps('ctx'), children: _jsx(Text, { wrap: "truncate", children: ctxNode }) })) : null] })) : (powerlineHasContent && powerline !== undefined ? (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsxs(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: [_jsx(PowerlineChain, { segments: powerline.segments, plain: powerline.plain, sepWidth: powerline.sepWidth }), _jsx(Box, { flexShrink: 1, flexDirection: "row", overflow: "hidden", marginLeft: powerline.segments.length > 0 ? 1 : 0, children: _jsx(FieldLine, { parts: shownTailParts, hoverProps: hoverProps }) })] }), _jsx(Box, { justifyContent: "flex-end", flexShrink: 2, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownRightParts, hoverProps: hoverProps }) })] })) : (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownLeftFields, hoverProps: hoverProps }) }), _jsx(Box, { justifyContent: "flex-end", flexShrink: 2, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownRightFields, hoverProps: hoverProps }) })] }))) : null, mountSupplementalRow ? _jsxs(Box, { height: 1, overflow: "hidden", flexDirection: "row", justifyContent: "space-between", gap: 2, children: [_jsxs(Box, { flexDirection: "row", flexGrow: 1, justifyContent: showActivity && trailer !== null ? 'space-between' : 'flex-start', gap: 2, children: [showActivity && activity !== undefined ? (_jsx(ActivityLine, { activity: activity, activityFrames: channel.activityFrames, warnPct: contextPressurePct(usage, channel.contextWindow), warnDanger: (contextPressurePct(usage, channel.contextWindow) ?? 0) >= 95 })) : trailer, showActivity ? trailer : null] }), showTrajectory && wake !== undefined ? (_jsx(MiniWake, { band: wake.band, hint: wake.hint, tick: wake.tick })) : null] }) : null] }) }));
++                        : `segment:${segment}`) })) : null, rowNode, mountSupplementalRow ? _jsxs(Box, { height: 1, overflow: "hidden", flexDirection: "row", justifyContent: "space-between", gap: 2, children: [_jsxs(Box, { flexDirection: "row", flexGrow: 1, justifyContent: showActivity && trailer !== null ? 'space-between' : 'flex-start', gap: 2, children: [showActivity && activity !== undefined ? (_jsx(ActivityLine, { activity: activity, activityFrames: channel.activityFrames, warnPct: contextPressurePct(usage, channel.contextWindow), warnDanger: (contextPressurePct(usage, channel.contextWindow) ?? 0) >= 95 })) : trailer, showActivity ? trailer : null] }), showTrajectory && wake !== undefined ? (_jsx(MiniWake, { band: wake.band, hint: wake.hint, tick: wake.tick })) : null] }) : null] }) }));
+ }
+ /**
+  * The supplemental-row readout for a hovered footer field. Technical label
+--- a/lib/types/components/PromptInput.js
++++ b/lib/types/components/PromptInput.js
+@@ -2168,7 +2168,6 @@
+         }
+         prevContentRowsRef.current = contentRows;
+     }, [contentRows]);
+-    const lastNotification = channel.notifications[channel.notifications.length - 1];
+     // Park the native terminal cursor at the input caret (via the renderer's
+     // cursor-declaration mechanism). Terminal emulators render IME preedit
+     // text and screen-reader focus at the physical cursor, so parking it at
+@@ -2483,11 +2482,11 @@
+                                 : undefined, rows: peekVisualLines.map((row, index) => (_jsx(Text, { wrap: "truncate-end", children: row }, index))), onRowPick: () => {
+                                 updateFoldBlock(null);
+                                 setHovered(false);
+-                            } }) }))] })), // DSH-NOTICE-SLOT-ALWAYS-MOUNTED: the notice row is a constant one-cell
+-                // slot, blank when there is no notification. Unmounting it on
+-                // dismissal shrank the footer by a row and fed the inline
+-                // renderer's shrink branch (stale/duplicate scrollback rows).
+-                _jsx(Box, { height: 1, width: "100%", paddingLeft: 2, paddingRight: 1, flexDirection: "column", justifyContent: "flex-end", overflow: "hidden", children: _jsx(Box, { justifyContent: "flex-end", children: _jsx(Text, { color: lastNotification?.color, dimColor: !lastNotification?.color, wrap: "truncate", children: lastNotification?.text ?? ' ' }) }) }), _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, borderStyle: inputBorderStyle, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: caretBlinkOn, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
++                            } }) }))] })), // DSH-STATUS-ROW-SWAP-NO-GAP / DSH-NOTICE-SLOT-ALWAYS-MOUNTED: the toast no longer owns a slot here — it
++                // renders inside StatusLine's single fixed row (priority notice >
++                // status > activity > data), so showing/hiding it never changes the
++                // footer height. The old always-mounted slot is gone entirely.
++                _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, borderStyle: inputBorderStyle, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: caretBlinkOn, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
+                                 event.stopImmediatePropagation();
+                                 toggleExpand();
+                             }, onMouseEnter: () => {
+--- a/lib/types/components/WorkingSpinner.js
++++ b/lib/types/components/WorkingSpinner.js
+@@ -33,7 +33,7 @@
+     return _jsxs(Box, { flexDirection: "row", children: [_jsx(CatalogGlyph, { style: style, time: time }), _jsx(Text, { color: "claude", children: ` ${message}` })] });
+ }
+ 
+-export function WorkingSpinner({ mode, hasActiveTools, responseLengthRef, uploadTokensRef, loadingStartTimeRef, totalPausedMsRef, pauseStartTimeRef, thinkingStatus, verbs, spinnerStyle, }) {
++export function WorkingSpinner({ mode, hasActiveTools, responseLengthRef, uploadTokensRef, loadingStartTimeRef, totalPausedMsRef, pauseStartTimeRef, thinkingStatus, verbs, spinnerStyle, inlineRow, }) {
+     const { columns } = useTerminalSize();
+     // Pick a random verb once per spinner mount (per turn). dsh-overrides
+     // 35: the sampling pool merges the user's list with the builtins
+@@ -41,7 +41,9 @@
+     const [randomVerb] = useState(() => sample(resolveSpinnerVerbs(SPINNER_VERBS, verbs)) ?? 'Working');
+     const message = `${randomVerb}…`;
+     const style = getSpinnerStyle(spinnerStyle);
+-    return (_jsxs(Box, { flexDirection: "column", width: "100%", alignItems: "flex-start", children: [style !== undefined ? null : _jsx(SpinnerAnimationRow, { mode: mode, reducedMotion: false, hasActiveTools: hasActiveTools, responseLengthRef: responseLengthRef, uploadTokensRef: uploadTokensRef, message: message, messageColor: "claude", shimmerColor: "claudeShimmer", loadingStartTimeRef: loadingStartTimeRef, totalPausedMsRef: totalPausedMsRef, pauseStartTimeRef: pauseStartTimeRef, spinnerSuffix: null, verbose: true, columns: columns, thinkingStatus: thinkingStatus }), style !== undefined ? _jsx(CatalogGlyphTicker, { style: style, message: message }) : null] }));
++    // DSH-STATUS-ROW-SWAP-NO-GAP: forward inlineRow into the fixed one-line
++    // status-bar cell (no standalone leading blank row).
++    return (_jsxs(Box, { flexDirection: "column", width: "100%", alignItems: "flex-start", children: [style !== undefined ? null : _jsx(SpinnerAnimationRow, { mode: mode, reducedMotion: false, hasActiveTools: hasActiveTools, responseLengthRef: responseLengthRef, uploadTokensRef: uploadTokensRef, message: message, messageColor: "claude", shimmerColor: "claudeShimmer", loadingStartTimeRef: loadingStartTimeRef, totalPausedMsRef: totalPausedMsRef, pauseStartTimeRef: pauseStartTimeRef, spinnerSuffix: null, verbose: true, columns: columns, thinkingStatus: thinkingStatus, inlineRow: inlineRow }), style !== undefined ? _jsx(CatalogGlyphTicker, { style: style, message: message }) : null] }));
+ }
+ /**
+  * Tracks thinking status: 'thinking' while the model is streaming reasoning,
+--- a/lib/types/components/Spinner/SpinnerAnimationRow.js
++++ b/lib/types/components/Spinner/SpinnerAnimationRow.js
+@@ -24,6 +24,10 @@
+ // "↑ 999.9k · ↓ 999 tokens" = 23 cells + the 2-cell mode glyph = 25.
+ const TOKENS_SLOT = 26;
+ // DSH-SPINNER-STATUS-NOWRAP-V2 — single-line status; fixed slots keep the row stable.
++// DSH-STATUS-ROW-SWAP-NO-GAP: `inlineRow` drops the leading blank row
++// (marginTop 1) when the row is mounted in a fixed height-1 footer cell —
++// the cell clips, so the margin would hide the status entirely.
++// Standalone (transcript) placement keeps the default margin.
+ // Thinking shimmer fallbacks (Claude Code's original grays) — used when the
+ // active palette has no parseable RGB pair (ANSI themes).
+ const THINKING_FALLBACK_INACTIVE = { r: 153, g: 153, b: 153 };
+@@ -37,7 +41,7 @@
+  * animation clock (frame, glimmer, token counter animation, elapsed time,
+  * stalled intensity, thinking shimmer).
+  */
+-export function SpinnerAnimationRow({ mode, reducedMotion, hasActiveTools, responseLengthRef, uploadTokensRef, message, messageColor, shimmerColor, loadingStartTimeRef, totalPausedMsRef, pauseStartTimeRef, spinnerSuffix, verbose, columns, thinkingStatus, }) {
++export function SpinnerAnimationRow({ mode, reducedMotion, hasActiveTools, inlineRow, responseLengthRef, uploadTokensRef, message, messageColor, shimmerColor, loadingStartTimeRef, totalPausedMsRef, pauseStartTimeRef, spinnerSuffix, verbose, columns, thinkingStatus, }) {
+     const [viewportRef, time] = useAnimationFrame(reducedMotion ? null : 50);
+     // dsh-overrides 29: the thinking pulse breathes the theme's inactive
+     // ladder (dark: #8D95A6 → #AAB2C2) instead of CC's hardcoded grays;
+@@ -184,7 +188,7 @@
+                 thinkingOnly ? null : _jsx(Text, { dimColor: true, children: ")" }),
+             ] })
+         : null;
+-    return (_jsxs(Box, { ref: viewportRef, flexDirection: "row", marginTop: 1, width: "100%", overflow: "hidden", children: [_jsx(SpinnerGlyph, { frame: frame, messageColor: messageColor, stalledIntensity: stalledIntensity, reducedMotion: reducedMotion, time: time }), _jsx(GlimmerMessage, { message: message, mode: mode, messageColor: messageColor, glimmerIndex: glimmerIndex, flashOpacity: flashOpacity, shimmerColor: shimmerColor, stalledIntensity: stalledIntensity }), status] }));
++    return (_jsxs(Box, { ref: viewportRef, flexDirection: "row", marginTop: inlineRow ? 0 : 1, width: "100%", overflow: "hidden", children: [_jsx(SpinnerGlyph, { frame: frame, messageColor: messageColor, stalledIntensity: stalledIntensity, reducedMotion: reducedMotion, time: time }), _jsx(GlimmerMessage, { message: message, mode: mode, messageColor: messageColor, glimmerIndex: glimmerIndex, flashOpacity: flashOpacity, shimmerColor: shimmerColor, stalledIntensity: stalledIntensity }), status] }));
+ }
+ function SpinnerModeGlyph({ mode }) {
+     switch (mode) {

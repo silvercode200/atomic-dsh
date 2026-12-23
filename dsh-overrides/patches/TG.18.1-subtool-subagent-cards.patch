@@ -1,0 +1,363 @@
+# Goal:      Долг 2 (DEBTS-20261222 d2, E8): карточки субагентов для ВСЕХ путей
+#            спавна (канон VISUAL-CANON §3). Путь run_code/code-dispatch
+#            (subtool-ноды trajectory) не давал карточку в транскрипте:
+#            durable-пары tool/code-dispatch-start/tool/code-dispatch не
+#            проецировались в ChatRow, а live-карточка теряла описание спавна
+#            (FIFO pendingTaskDescriptions кормился только tool/call). Фикс:
+#            replay проецирует durable spawn-события (code-dispatch и прямой
+#            tool/call) в subagent-строки (та же карточка SubagentMessage,
+#            фикс. высота 1 строка без второго контента, без дублей — строка
+#            регистрируется в subagentRowsByAgentId по child id); live
+#            code-dispatch-start кормит FIFO описанием (keyed entries;
+#            failed spawn дропает свой label); subagent/start узнаёт
+#            replay-строку и сохраняет её описание.
+# Family:    TG.18
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js
+# Marker:    DSH-SUBAGENT-SUBTOOL-CARDS
+# Require:   lib/types/dsh-adapter/channel.js :: DSH-SUBAGENT-SUBTOOL-CARDS
+# Require:   lib/types/dsh-adapter/channel.js :: function isSubagentSpawnToolName(
+# Require:   lib/types/dsh-adapter/channel.js :: function parseSpawnDescription(
+# Require:   lib/types/dsh-adapter/channel.js :: const createReplaySubagentEntry =
+# Require:   lib/types/dsh-adapter/channel.js :: const settleReplaySubagentEntry =
+# Require:   lib/types/dsh-adapter/channel.js :: case 'tool/code-dispatch-start':
+# Evidence:  node --test tests/e8-subtool-subagent-cards.test.mjs → RED 2/8
+#            pass (6 fail: replay code-dispatch/direct 0 карточек, live
+#            description="spawn task", marker missing) на стеке 143; GREEN 8/8
+#            после патча. Регресс: live direct-subagent карточка без изм.
+#            apply failed=0; lint FAIL:0; series PASS; fork-version rc=0.
+# Upstream:  not-applicable
+# Added:     2026-12-22
+
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -327,6 +327,39 @@
+ function isSubagentToolName(name) {
+     return SUBAGENT_TOOL_NAMES.has(name.toLowerCase());
+ }
++/** Control tools in SUBAGENT_TOOL_NAMES act on an EXISTING subagent and never
++ *  spawn one: replay must not project them as subagent cards. */
++const SUBAGENT_CONTROL_TOOL_NAMES = new Set(['send_message', 'subagent_control']);
++function isSubagentSpawnToolName(name) {
++    return isSubagentToolName(name) && !SUBAGENT_CONTROL_TOOL_NAMES.has(name.toLowerCase());
++}
++/** Extract the spawn description from tool/call or code-dispatch arguments
++ *  (JSON string or already-parsed object), or undefined. */
++function parseSpawnDescription(raw) {
++    if (raw === undefined || raw === null)
++        return undefined;
++    let args = raw;
++    if (typeof raw === 'string') {
++        try {
++            args = JSON.parse(raw);
++        }
++        catch {
++            return undefined;
++        }
++    }
++    if (typeof args !== 'object' || args === null)
++        return undefined;
++    const description = args.description;
++    return typeof description === 'string' && description.trim() !== '' ? description.trim() : undefined;
++}
++/** Child agent id acknowledged by a background spawn result
++ *  (`started subagent <uuid>`), or undefined. */
++function parseStartedSubagentId(text) {
++    if (typeof text !== 'string')
++        return undefined;
++    const match = /^started subagent\s+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(text.trim());
++    return match !== null ? match[1] : undefined;
++}
+ /** Extract `job_id` from a job_output call's raw args (JSON), or undefined. */
+ function parseJobOutputId(argsFull) {
+     if (argsFull === undefined || argsFull === '')
+@@ -1053,7 +1086,17 @@
+     const subagentRowsByAgentId = new Map();
+     // Task tool descriptions, queued in call order; each subagent/start consumes
+     // the oldest one so the card shows the user-visible task label.
++    // DSH-SUBAGENT-SUBTOOL-CARDS: entries are { key, description } — the key
++    // (`tool:<callId>` / `dispatch:<subCallId>`) lets a failed spawn drop its
++    // own label instead of mislabelling the next card, and code-dispatch
++    // spawns (run_code path) feed the same queue.
+     const pendingTaskDescriptions = [];
++    // DSH-SUBAGENT-SUBTOOL-CARDS: replay-only projection maps. Durable logs
++    // carry `tool/code-dispatch-start`/`tool/code-dispatch` pairs and plain
++    // spawn `tool/call`s but no live lifecycle events; replay projects each
++    // spawn into a subagent row (same SubagentMessage card) and closes it on
++    // the matching terminal event, registering the row under the child id.
++    const replaySpawnCards = new Map();
+     // Background-job tracking (`ctx.jobs`, optional service): the registry's
+     // host-level listeners see every owner's commits; the channel re-reads the
+     // CURRENT agent's visible set after each one and projects it into
+@@ -1392,6 +1435,90 @@
+         subagentStore.reset();
+         state.subagents = [];
+     };
++    /** DSH-SUBAGENT-SUBTOOL-CARDS: drop a queued spawn description that never
++     *  produced a live lifecycle start (failed spawn). */
++    const dropPendingDescription = (key) => {
++        const index = pendingTaskDescriptions.findIndex(entry => entry.key === key);
++        if (index >= 0)
++            pendingTaskDescriptions.splice(index, 1);
++    };
++    /** Re-key a replayed subagent row under the durable child agent id so a
++     *  later live lifecycle snapshot updates the same card, never a second. */
++    const bindReplayRow = (entry, agentId) => {
++        const row = entry.row;
++        if (entry.agentId !== agentId)
++            subagentRowsByAgentId.delete(entry.agentId);
++        if (row.subagent !== undefined)
++            row.subagent.agentId = agentId;
++        entry.agentId = agentId;
++        subagentRowsByAgentId.set(agentId, row);
++    };
++    /** DSH-SUBAGENT-SUBTOOL-CARDS: buffer a durable spawn event as a subagent
++     *  ChatRow. The card reuses SubagentMessage (header + optional second
++     *  line, one row per subagent while no tool/todo is known). */
++    const createReplaySubagentEntry = (key, { description, provider, time, seq }) => {
++        const existing = replaySpawnCards.get(key);
++        if (existing !== undefined)
++            return existing;
++        const startedAt = time ?? Date.now();
++        const syntheticId = `subtool:${key}`;
++        const row = {
++            id: nextRowId++,
++            kind: 'subagent',
++            text: description,
++            seq,
++            subagent: {
++                agentId: syntheticId,
++                runId: undefined,
++                description,
++                label: description,
++                subagentType: null,
++                showType: true,
++                showTime: true,
++                showTokens: true,
++                anchorTodo: null,
++                todoProgress: { done: 0, total: 0 },
++                currentTodo: null,
++                provider: provider || 'subagent',
++                model: 'default',
++                effort: undefined,
++                status: 'running',
++                startedAt,
++                completedAt: undefined,
++                durationMs: 0,
++                outputLines: [],
++                toolCalls: [],
++                tokens: undefined,
++                summary: undefined,
++                stopReason: undefined,
++                error: undefined,
++            },
++        };
++        const entry = { key, row, agentId: syntheticId, startedAt };
++        subagentRowsByAgentId.set(syntheticId, row);
++        replaySpawnCards.set(key, entry);
++        state.rows.push(row);
++        return entry;
++    };
++    /** Close a replayed spawn card on its durable terminal event. */
++    const settleReplaySubagentEntry = (entry, { status, text, failed, time }) => {
++        const sub = entry.row.subagent;
++        if (sub === undefined)
++            return;
++        const completedAt = time ?? Date.now();
++        sub.status = status;
++        sub.stopReason = status === 'completed' ? 'completed' : status === 'failed' ? 'error' : 'unknown';
++        sub.completedAt = completedAt;
++        sub.durationMs = Math.max(0, completedAt - entry.startedAt);
++        const childId = parseStartedSubagentId(text);
++        if (childId !== undefined)
++            bindReplayRow(entry, childId);
++        // Background spawn acks (`started subagent <id>`) land in transport
++        // milliseconds: that duration is noise, not run time — hide the field.
++        sub.showTime = !(childId !== undefined && !failed);
++        if (failed)
++            sub.error = text || 'spawn failed';
++    };
+     /** Full job reset for a session swap: the row map and store are scoped to
+      *  the OLD agent's session. Runs BEFORE the swap disposes the old agent,
+      *  so the teardown cancellation those jobs receive finds an empty store —
+@@ -6793,13 +6920,30 @@
+         handledAssistantChunks.clear();
+         assistantRowsByStep.clear();
+         lastTextDelta.clear();
++        // DSH-SUBAGENT-SUBTOOL-CARDS: replay rebuilds the whole transcript, so
++        // the subagent row index and queued labels start clean; spawn cards
++        // reopened by this replay register under their durable child id.
++        pendingTaskDescriptions.length = 0;
++        subagentRowsByAgentId.clear();
++        replaySpawnCards.clear();
+         replaying = true;
+         try {
+             for (const event of prepareReplayEvents(events))
+                 renderEvent(event);
++            // A spawn whose terminal event never landed (crash-orphaned turn)
++            // must not leave an animated running card behind.
++            for (const entry of replaySpawnCards.values()) {
++                const sub = entry.row.subagent;
++                if (sub !== undefined && sub.status === 'running') {
++                    sub.status = 'cancelled';
++                    sub.stopReason = 'unknown';
++                    sub.showTime = false;
++                }
++            }
+         }
+         finally {
+             replaying = false;
++            replaySpawnCards.clear();
+         }
+     };
+     const renderEvent = (event) => {
+@@ -7131,6 +7275,20 @@
+                 // row, so the raw args/result card would only duplicate it. The call
+                 // still runs - only its transcript rendering is suppressed.
+                 if (isSubagentToolName(event.data.name)) {
++                    // DSH-SUBAGENT-SUBTOOL-CARDS: on replay a durable spawn call
++                    // renders as a subagent card (same SubagentMessage as the
++                    // live lifecycle path); the raw tool card stays suppressed
++                    // exactly like live, so no duplicate appears on resume.
++                    if (replaying && isSubagentSpawnToolName(event.data.name)) {
++                        const description = parseSpawnDescription(event.data.arguments) ?? `${event.data.name} task`;
++                        createReplaySubagentEntry(`tool:${event.data.callId}`, {
++                            description,
++                            provider: event.data.name,
++                            time: event.time,
++                            seq: event.seq,
++                        });
++                        break;
++                    }
+                     // DSH-SUBAGENT-TOOL-NAMES: `send_message` is a followup to
+                     // an EXISTING subagent, not a spawn. Suppress its card only when
+                     // the target already has a row; a control call to an unknown
+@@ -7153,7 +7311,10 @@
+                         try {
+                             const args = JSON.parse(event.data.arguments);
+                             if (typeof args.description === 'string' && args.description)
+-                                pendingTaskDescriptions.push(args.description);
++                                pendingTaskDescriptions.push({
++                                    key: `tool:${event.data.callId}`,
++                                    description: args.description,
++                                });
+                         }
+                         catch {
+                             // Unparseable args leave the queue untouched; the card falls back
+@@ -7194,6 +7355,28 @@
+                 break;
+             }
+             case 'tool/result': {
++                const resultCallId = event.data.message.source.callId;
++                if (replaying) {
++                    // DSH-SUBAGENT-SUBTOOL-CARDS: a replay-side spawn card
++                    // closes on its durable result (there is no tool card).
++                    const entry = replaySpawnCards.get(`tool:${resultCallId}`);
++                    if (entry !== undefined) {
++                        const failed = event.data.error !== undefined;
++                        const text = failed ? toolErrorText(event) : toolResultText(event);
++                        settleReplaySubagentEntry(entry, {
++                            status: failed ? 'failed' : 'completed',
++                            text,
++                            failed,
++                            time: event.time,
++                        });
++                        break;
++                    }
++                }
++                else if (event.data.error !== undefined) {
++                    // A failed live spawn never fires subagent/start: drop its
++                    // queued label so the next card is not mislabelled.
++                    dropPendingDescription(`tool:${resultCallId}`);
++                }
+                 const card = toolCards.get(event.data.message.source.callId);
+                 if (card !== undefined && card.tool !== undefined) {
+                     card.tool.durationMs = Math.max(0, Date.now() - card.tool.startedAt);
+@@ -7245,6 +7428,62 @@
+                 }
+                 break;
+             }
++            case 'tool/code-dispatch-start': {
++                // DSH-SUBAGENT-SUBTOOL-CARDS: run_code dispatches nested tool
++                // calls as durable start/result pairs (no tool/call). A spawn
++                // subtool feeds the live description queue (the lifecycle card
++                // then carries the task label) and projects a replay card.
++                if (!isSubagentSpawnToolName(event.data.name))
++                    break;
++                if (replaying) {
++                    const description = parseSpawnDescription(event.data.arguments) ?? `${event.data.name} task`;
++                    createReplaySubagentEntry(`dispatch:${event.data.subCallId}`, {
++                        description,
++                        provider: event.data.name,
++                        time: event.time,
++                        seq: event.seq,
++                    });
++                }
++                else {
++                    const description = parseSpawnDescription(event.data.arguments);
++                    if (description !== undefined) {
++                        pendingTaskDescriptions.push({
++                            key: `dispatch:${event.data.subCallId}`,
++                            description,
++                        });
++                    }
++                }
++                break;
++            }
++            case 'tool/code-dispatch': {
++                // DSH-SUBAGENT-SUBTOOL-CARDS: terminal event of a run_code
++                // subtool. A spawn card settles here (completed/failed); a
++                // failed live spawn drops its queued description.
++                if (!isSubagentSpawnToolName(event.data.name))
++                    break;
++                const key = `dispatch:${event.data.subCallId}`;
++                if (replaying) {
++                    const description = parseSpawnDescription(event.data.arguments) ?? `${event.data.name} task`;
++                    const entry = replaySpawnCards.get(key) ??
++                        createReplaySubagentEntry(key, {
++                            description,
++                            provider: event.data.name,
++                            time: event.time,
++                            seq: event.seq,
++                        });
++                    const failed = event.data.isError === true;
++                    settleReplaySubagentEntry(entry, {
++                        status: failed ? 'failed' : 'completed',
++                        text: textOf(event.data.content),
++                        failed,
++                        time: event.time,
++                    });
++                }
++                else if (event.data.isError === true) {
++                    dropPendingDescription(key);
++                }
++                break;
++            }
+             case 'step/end': {
+                 if (tpsStep !== undefined &&
+                     tpsStep.turn === event.data.turn &&
+@@ -7847,8 +8086,13 @@
+                     // for an agent that already has a card. It must neither consume
+                     // a queued task description nor overwrite the existing one —
+                     // the FIFO feeds FIRST spawns only.
+-                    const knownSubagent = subagentStore.get(info.id) !== undefined;
+-                    const queuedDescription = knownSubagent ? undefined : pendingTaskDescriptions.shift();
++                    // DSH-SUBAGENT-SUBTOOL-CARDS: a replayed card already sits
++                    // under this child id (resume then live continuation) — it
++                    // is known too, and keeps its durable description.
++                    const existingRow = subagentRowsByAgentId.get(info.id);
++                    const knownSubagent = subagentStore.get(info.id) !== undefined || existingRow !== undefined;
++                    const queued = knownSubagent ? undefined : pendingTaskDescriptions.shift();
++                    const queuedDescription = queued?.description;
+                     const spawnInfo = {
+                         runId: info.runId ?? info.id,
+                         local: info.local,
+@@ -7856,6 +8100,8 @@
+                     };
+                     if (queuedDescription !== undefined)
+                         spawnInfo.description = queuedDescription;
++                    else if (existingRow?.subagent?.description)
++                        spawnInfo.description = existingRow.subagent.description;
+                     else if (!knownSubagent)
+                         spawnInfo.description = `${info.provider || 'subagent'} task`;
+                     subagentStore.onSpawned(info.id, info.provider || 'subagent', info.provider, spawnInfo);

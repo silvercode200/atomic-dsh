@@ -1,0 +1,209 @@
+# Goal:      Markdown-таблицы в теле ассистента рендерятся в ширину, которую
+#            им РЕАЛЬНО даёт родительский бокс, а не в полную ширину терминала,
+#            и построчно (каждая физическая строка — своя <Text wrap="truncate-end">).
+#            Было: таблица брала `columns` из useTerminalSize (полный терминал),
+#            хотя родитель (AssistantTextMessage) капает тело до 100 кол
+#            (DSH_MAX_READING_WIDTH, патч CH.06.1) + гуттер `● ` = 2, поэтому на
+#            широком терминале (юзер ~143) таблица была ШИРЕ бокса, и ink
+#            (render-node-to-output.js:531, maxWidth = output.width - x) переносил
+#            ЛЮБУЮ склеенную в одну <Text> строку mid-row: правая рамка `┐`
+#            уезжала на отдельную строку, `│`-разделители вставали в разные X,
+#            ячейки наезжали — «каша» (юзер Image #10). Плюс широкие глифы
+#            (CJK/emoji) могли развести контент и рамку.
+# Fix:       (1) бюджет ширины таблицы = min(columns, DSH_TABLE_READING_CAP=100),
+#            тот же канонический reading-cap, что применяет родитель; на узких
+#            терминалах min() сохраняет реальную ширину. Детерминированно, без
+#            обратной связи через measureElement. (2) каждая физическая строка —
+#            отдельный <Text wrap="truncate-end"> в column-Box: ink кладёт её
+#            ровно в одну строку; truncate-end обрезает, а не переносит, поэтому
+#            даже завышенная строка деградирует в обрезанный ряд, а не рвёт
+#            рамку. (3) содержимое ячейки клампится до РОВНО `width` display-
+#            клеток (clampAnsiToWidth, wide-glyph-safe) до padding — wrapAnsi(hard)
+#            мог вернуть строку шире `width`, а padAligned только паддит.
+# Family:    MS.05
+# Status:    live
+# Files:     lib/types/components/MarkdownTable.js
+# Marker:    DSH-TABLE-LAYOUT
+# Evidence:  юзер Image #10 (2026-11-03): «каша» — таблица markdown рендерится
+#            мусором, `|`/`│` вразнобой, линии рамки «пляшут» лесенкой, ячейки
+#            уезжают (строка «Наценка на курс (crypto_markup_pct) | 5 %»).
+#            RED (headless, AssistantTextMessage, cols=143/120): правая граница
+#            `──┐` переносится на отдельную строку, `│` вразнобой; тест
+#            tests/table-layout.test.js: 7 fail.
+#            GREEN (после патча): на cols=143 таблица = 98 клеток внутри 100-капа
+#            (не 40 — измерение больше не ратчетит вниз), все `│` в одной колонке
+#            по X, рамка сплошная, ни одна строка не шире выданного бюджета; тест
+#            17/17 pass (ширины 143/120/86/66/40 + CJK).
+# Upstream:  not-applicable
+# Added:     2026-11-03
+
+--- a/lib/types/components/MarkdownTable.js
++++ b/lib/types/components/MarkdownTable.js
+@@ -1,8 +1,10 @@
+ import { jsx as _jsx } from "react/jsx-runtime";
+ import wrapAnsi from 'wrap-ansi';
+ import { useTerminalSize } from '../ink/hooks/use-terminal-size.js';
++import { Box } from '../ui.js';
+ import Text from '../ink/components/Text.js';
+ import { stringWidth } from '../ink/stringWidth.js';
++import { truncateToWidth } from '../ink/truncateToWidth.js';
+ import stripAnsi from 'strip-ansi';
+ import { formatToken, padAligned } from '../cc/markdown.js';
+ /** Accounts for parent indentation and terminal resize races (from Claude Code). */
+@@ -10,12 +12,21 @@
+ /** Minimum column width to prevent degenerate layouts */
+ const MIN_COLUMN_WIDTH = 3;
+ /**
++ * DSH-TABLE-LAYOUT: maximum table width in display cells, mirroring the
++ * transcript reading cap (DSH_MAX_READING_WIDTH = 100, patch CH.06.1).
++ * MarkdownTable cannot observe the parent's maxWidth, so it applies the same
++ * canon reading width; on narrower terminals the min() keeps the real width.
++ */
++const DSH_TABLE_READING_CAP = 100;
++/**
+  * Maximum number of lines per row before switching to vertical format.
+  */
+ const MAX_ROW_LINES = 4;
+ /** ANSI escape codes for text formatting */
+ const ANSI_BOLD_START = '\x1b[1m';
+ const ANSI_BOLD_END = '\x1b[22m';
++/** SGR reset appended when a clamped string leaves styling open. */
++const ANSI_RESET = '\x1b[0m';
+ /**
+  * Wrap text to fit within a given width, returning array of lines.
+  * ANSI-aware: preserves styling across line breaks.
+@@ -38,13 +49,73 @@
+     return lines.length > 0 ? lines : [''];
+ }
+ /**
++ * DSH-TABLE-LAYOUT: clamp an ANSI string to at most `maxWidth` display cells
++ * without splitting a wide glyph mid-way. Escape sequences are passed through
++ * unchanged (they carry zero width); a trailing reset is appended if any SGR
++ * was opened. Assumes ANSI codes and text are not interleaved mid-grapheme.
++ *
++ * @param text - ANSI-bearing content (may be wider than maxWidth in cells).
++ * @param maxWidth - Target width in display cells.
++ * @returns `text` truncated to at most `maxWidth` visible cells.
++ */
++function clampAnsiToWidth(text, maxWidth) {
++    if (maxWidth <= 0)
++        return '';
++    if (stringWidth(text) <= maxWidth)
++        return text;
++    // Plain-text fast path: width-aware, wide-glyph safe (CJK/emoji).
++    if (!text.includes('\x1b')) {
++        return truncateToWidth(text, maxWidth);
++    }
++    let width = 0;
++    let out = '';
++    let sawSgr = false;
++    // Walk escape sequences as zero-width tokens, code points as width tokens.
++    const re = /\x1b\[[0-9;]*m/gy;
++    let last = 0;
++    let m;
++    while ((m = re.exec(text)) !== null) {
++        const chunk = text.slice(last, m.index);
++        for (const ch of chunk) {
++            const w = stringWidth(ch);
++            if (width + w > maxWidth)
++                return sawSgr ? out + ANSI_RESET : out;
++            width += w;
++            out += ch;
++        }
++        out += m[0];
++        sawSgr = true;
++        last = re.lastIndex;
++    }
++    const tail = text.slice(last);
++    for (const ch of tail) {
++        const w = stringWidth(ch);
++        if (width + w > maxWidth)
++            return sawSgr ? out + ANSI_RESET : out;
++        width += w;
++        out += ch;
++    }
++    return out;
++}
++/**
+  * Renders a markdown table with proper column sizing, cell wrapping and box
+  * borders, mirroring Claude Code's `MarkdownTable.tsx`. Falls back to a
+  * vertical key-value format on narrow terminals.
+  */
+ export function MarkdownTable({ token, highlight, forceWidth, }) {
+     const { columns: actualTerminalWidth } = useTerminalSize();
+-    const terminalWidth = forceWidth ?? actualTerminalWidth;
++    // DSH-TABLE-LAYOUT: cap the table budget at the reading width so it never
++    // exceeds the container on wide terminals. The transcript wraps markdown in
++    // AssistantTextMessage, which caps the body at DSH_MAX_READING_WIDTH (100,
++    // patch CH.06.1) and reserves a `● ` gutter (2). Sizing to the full terminal
++    // there made the table wider than its box → ink wrapped every joined <Text>
++    // line mid-row (render-node-to-output.js:531) → "каша" (Image #10).
++    // MarkdownTable cannot see the parent's cap, so it applies the same canon
++    // reading width; narrow terminals keep their real width via the min().
++    // Width is deterministic (no measureElement feedback — that ratcheted down
++    // to a self-consistent but far too small width, e.g. 143 → 40).
++    const budgetWidth = Math.min(actualTerminalWidth, DSH_TABLE_READING_CAP);
++    const terminalWidth = forceWidth ?? budgetWidth;
+     // Format cell content to ANSI string
+     function formatCell(tokens) {
+         return (tokens
+@@ -171,8 +242,15 @@
+                 const width = columnWidths[colIndex];
+                 // Headers always centered; data uses table alignment
+                 const align = isHeader ? 'center' : (token.align?.[colIndex] ?? 'left');
++                // DSH-TABLE-LAYOUT: clamp content to EXACTLY `width` display
++                // cells before padding. wrapAnsi(hard) may return a line that is
++                // wider than `width` for wide glyphs (CJK/emoji) that don't fall
++                // on a cell boundary, and padAligned only pads (never truncates),
++                // so the cell would exceed `width` and desync from the border.
++                const clamped = clampAnsiToWidth(lineText, width);
++                const cellWidth = stringWidth(clamped);
+                 line +=
+-                    ' ' + padAligned(lineText, stringWidth(lineText), width, align) + ' │';
++                    ' ' + padAligned(clamped, cellWidth, width, align) + ' │';
+             }
+             result.push(line);
+         }
+@@ -243,9 +321,20 @@
+         });
+         return lines.join('\n');
+     }
+-    // Choose format based on available width
++    // DSH-TABLE-LAYOUT: render every physical line as its OWN <Text> node with
++    // wrap="truncate-end" inside a column Box. A single joined <Text> let ink
++    // re-wrap any line wider than the box mid-row (render-node-to-output.js:531),
++    // which broke the frame and shuffled the │ dividers ("каша"). Per-line nodes
++    // are laid out one per row; truncate-end clips instead of wrapping, so even a
++    // stale (pre-measurement) over-wide line degrades to a clipped row rather
++    // than a corrupted table. Raw Text (not Ansi) so the fork's span parser
++    // doesn't drop SGR 1 bold.
++    const renderLines = (lines, keyPrefix) => lines.map((line, i) => _jsx(Text, { wrap: 'truncate-end', children: line }, `${keyPrefix}-${i}`));
++    // Column Box: lays each per-line <Text> on its own row (one row per table line).
++    const root = (children) => _jsx(Box, { flexDirection: "column", children: children });
++    // Vertical key-value format for extra-narrow / too-tall tables.
+     if (useVerticalFormat) {
+-        return _jsx(Text, { children: renderVerticalFormat() });
++        return root(renderLines(renderVerticalFormat().split('\n'), 'v'));
+     }
+     // Build the complete horizontal table as an array of strings
+     const tableLines = [];
+@@ -259,14 +348,12 @@
+         }
+     });
+     tableLines.push(renderBorderLine('bottom'));
+-    // Safety check: verify no line exceeds terminal width.
++    // Safety check: verify no line exceeds the granted width.
+     const maxLineWidth = Math.max(...tableLines.map(line => stringWidth(stripAnsi(line))));
+-    // If we're within SAFETY_MARGIN characters of the edge, use vertical format
+-    // to account for terminal resize race conditions.
++    // If we're within SAFETY_MARGIN cells of the edge, fall back to vertical
++    // format to absorb terminal-resize races (the horizontal frame would clip).
+     if (maxLineWidth > terminalWidth - SAFETY_MARGIN) {
+-        return _jsx(Text, { children: renderVerticalFormat() });
++        return root(renderLines(renderVerticalFormat().split('\n'), 'v'));
+     }
+-    // Render as a single Text block to prevent Ink from wrapping mid-row.
+-    // Raw Text (not Ansi) so the fork's span parser doesn't drop SGR 1 bold.
+-    return _jsx(Text, { children: tableLines.join('\n') });
++    return root(renderLines(tableLines, 't'));
+ }

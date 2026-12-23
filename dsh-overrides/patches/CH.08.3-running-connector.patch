@@ -1,0 +1,47 @@
+# Goal:      CH.08.3 — геометрия коннектора `⎿ Running… (Ns)`: коннектор
+#            встаёт в ПЕРВУЮ клетку карточки (колонка 1, под глифом
+#            заголовка), текст сразу после одного пробела, без ведущего
+#            пробела-сдвига и без зазора между линией и подписью.
+# Family:    CH.08
+# Status:    live
+# Files:     lib/types/components/messages/AssistantToolUseMessage.js
+# Marker:    DSH-RUNNING-CONNECTOR
+# Evidence:  node --test tests/running-connector.test.mjs → 0 fail; спека
+#            .claude/handoff/20261102/SPEC-LAYOUT-BATCH2.md раздел D2.
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-LAYOUT-BOTTOM-20261102, батч-2)
+
+--- a/lib/types/components/messages/AssistantToolUseMessage.js
++++ b/lib/types/components/messages/AssistantToolUseMessage.js
+@@ -81,6 +81,13 @@
+ const SPLIT_DIFF_MIN_COLS = 110;
+ const GUTTER_FIRST = ' ⎿ ';
+ const GUTTER_REST = '   ';
++// DSH-RUNNING-CONNECTOR (dsh-overrides CH.08.3): the live "Running… (Ns)" body
++// line rides directly under the card header, so its `⎿` must sit in the card's
++// FIRST cell (column 1, under the header glyph) with a single space before the
++// text and NO leading pad — the shared ` ⎿ ` (leading space) shoved the
++// connector right and left a blank gap under the header. Two cells wide inside
++// the 3-cell gutter box.
++const GUTTER_RUNNING = '⎿ ';
+ // DSH-TOOL-OUTPUT-WIDTH: card width budget. The body gutter owns the first
+ // three cells of every body row; the card itself has no horizontal padding
+ // today (kept as explicit terms so the formula stays correct if padding is
+@@ -397,7 +404,7 @@
+             body = result.trimEnd().split('\n').map(plain);
+         }
+         if (isRunning && body.length === 0) {
+-            body = [dim(`Running… (${formatDuration(Math.max(0, Date.now() - (tool.startedAt ?? Date.now())))})`)];
++            body = [{ text: `Running… (${formatDuration(Math.max(0, Date.now() - (tool.startedAt ?? Date.now())))})`, tone: 'running' }];
+         }
+     }
+     const cap = view?.card === 'diff' ? DIFF_BODY_MAX_LINES : TEXT_BODY_MAX_LINES;
+@@ -477,7 +484,7 @@
+                                         ? 'diffRemovedWord'
+                                         : line.tone === 'path'
+                                             ? 'ide'
+-                                            : undefined, dimColor: line.tone !== 'add' && line.tone !== 'del' && line.tone !== 'path', children: index === 0 ? GUTTER_FIRST : GUTTER_REST }) }), _jsx(Box, { width: contentWidth, maxWidth: "100%", flexShrink: 1, children: line.tone === 'path' && onOpenFile !== undefined ? (_jsx(Box, { onClick: (event) => {
++                                            : undefined, dimColor: line.tone !== 'add' && line.tone !== 'del' && line.tone !== 'path', children: index === 0 ? (line.tone === 'running' ? GUTTER_RUNNING : GUTTER_FIRST) : GUTTER_REST }) }), _jsx(Box, { width: contentWidth, maxWidth: "100%", flexShrink: 1, children: line.tone === 'path' && onOpenFile !== undefined ? (_jsx(Box, { onClick: (event) => {
+                                     // Stop propagation so the row's fold toggle does not
+                                     // fire when clicking the path.
+                                     event.stopImmediatePropagation();

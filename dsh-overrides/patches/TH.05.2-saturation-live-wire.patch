@@ -1,0 +1,233 @@
+# Goal:      Palette saturation goes LIVE end-to-end (TH.05.2): appearance.saturation
+#            (muted|moderate|vivid) from /settings actually changes the rendered
+#            palette. TH.05.1 (origin line) implemented the core (spinnerUtils HSL
+#            helpers, saturationSetting + normalizeSaturationStyle, hub select,
+#            SaturationExample demo, customTheme.buildTheme(spec, saturation)) but
+#            had NO caller passing the preference — buildTheme was only called via
+#            the catalog/preview paths with saturation=undefined, so the setting
+#            was inert. This companion patch wires the setting:
+#            - plugin.js: appearance.saturation joins the dsh-tui boundary schema
+#              (tolerant, junk -> undefined) and the settings apply calls
+#              theme.setSettingsSaturationPref(normalizeSaturationStyle(...));
+#            - theme.js: getTheme() becomes the saturation chokepoint — built-ins,
+#              `auto`, user/file and runtime themes are saturated and floored
+#              (TH.07.1 floor runs AFTER saturation so lifted text colors stay
+#              lifted); identity modes (unset/moderate) return the shared palette
+#              reference unchanged; per-mode caches keyed on the resolved name;
+#            - hubSettings.js: the Palette row carries 4-language
+#              descriptions/hintDescriptions (HB.10.2 i18n pass covers it).
+#            Duplicate work note (merge TG-DSH-MERGE-20261222): our line and the
+#            origin line both rebuilt TH.05.1 from the same 2026-11-04 freeze;
+#            the origin regeneration (malformed-hunk fix 5987ceb + re-anchored
+#            followers TH.06.1/TH.07.1/HB.09.1/HB.10.2/HB.11.1 + TH.05.1 moved to
+#            series position 85) is kept as-is, and this patch layers our
+#            end-to-end wiring on top of the final tree instead of re-anchoring
+#            the giant TH.05.1 to position 85.
+# Family:    TH.05
+# Status:    live
+# Files:     lib/types/dsh-adapter/plugin.js,
+#            lib/types/theme.js,
+#            lib/types/components/hubSettings.js
+# Marker:    DSH-P75-SATURATION-LIVE
+# Require:   lib/types/theme.js :: export function setSettingsSaturationPref(value)
+# Require:   lib/types/theme.js :: function saturatePalette(palette)
+# Require:   lib/types/dsh-adapter/plugin.js :: saturation: saturationSetting.required(false)
+# Require:   lib/types/dsh-adapter/plugin.js :: setSettingsSaturationPref(normalizeSaturationStyle(
+# Evidence:  tests/th05-saturation.test.mjs; node --test tests/settings-hub.test.mjs
+#            (hub row + demo intact); apply --verify PRISTINE OK; live getTheme()
+#            saturated per mode (theme.setSettingsSaturationPref probe).
+# Upstream:  not-applicable
+# Added:     2026-12-22 (TG-DSH-MERGE-20261222, merge companion for TH.05.1)
+
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -16,6 +16,10 @@
+ // theme preference layer (ThemeProvider reads it at boot, below the
+ // DSH_TUI_THEME env and above the /theme persistence).
+ import { setSettingsThemePref } from '../themePrefs.js';
++// dsh-overrides TH.05.2 — DSH-P75-SATURATION-LIVE: appearance.saturation rides
++// the same apply into the theme layer — theme.getTheme() applies the
++// multiplier to every palette (built-ins, auto, user/file, runtime).
++import { setSettingsSaturationPref } from '../theme.js';
+ // dsh-overrides 33: the effect registry drives the schema's effects map.
+ import { EFFECT_KEYS } from '../animationsMode.js';
+ import { readEffectsPref } from '../effectsPrefs.js';
+@@ -33,7 +37,7 @@
+ import { resolveSessionCwd } from '../utils/workspaceRoot.js';
+ import { beginRestartAttempt, checkForTuiUpdate, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveTuiUpdateTarget, restartTui, updateTuiAndRestart, writeHandoffNotice } from '../update.js';
+ import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js';
+-import { animationsSetting, cardFillOpacitySetting, cardFillSetting, DEFAULT_STATUS_BAR, normalizeScrollGutter, normalizeStatusBar, normalizeToolBackground } from '../tuiDisplayPrefs.js';
++import { animationsSetting, saturationSetting, cardFillOpacitySetting, cardFillSetting, DEFAULT_STATUS_BAR, normalizeScrollGutter, normalizeStatusBar, normalizeToolBackground, normalizeSaturationStyle } from '../tuiDisplayPrefs.js';
+ import { draftComboConflicts, effectiveComboString, parseComboDraft, setKeymapOverrides, SHORTCUT_ACTIONS, } from '../utils/keymap.js';
+ import { detectLegacyEnv, migrateLegacyDataDir, RENAMED_ENV } from '../utils/paths.js';
+ import { attachHerdrIntegration } from '../herdr.js';
+@@ -645,6 +649,10 @@
+                 // tuiDisplayPrefs.js); a boolean used to fail the WHOLE
+                 // dsh-tui section resolve here.
+                 animations: animationsSetting.required(false),
++                // DSH-P75-SATURATION-LIVE: palette saturation (TH.05.2) — the
++                // hub select writes appearance.saturation; junk normalizes to
++                // undefined instead of failing the whole dsh-tui section.
++                saturation: saturationSetting.required(false),
+                 effects: Schema.object(Object.fromEntries(EFFECT_KEYS.map(key => [key, Schema.boolean().required(false)]))).required(false),
+                 // dsh-overrides 93 (TH.06.1): card/block fill gate. Off by
+                 // default — the transcript sits on the app background.
+@@ -754,6 +762,9 @@
+             channel.setSpinnerPrefs(value.spinner);
+             const theme = value.appearance?.theme;
+             setSettingsThemePref(typeof theme === 'string' ? theme : undefined);
++            // dsh-overrides TH.05.2: palette saturation applies live through
++            // the same settings channel (junk normalizes to unset = identity).
++            setSettingsSaturationPref(normalizeSaturationStyle(value.appearance?.saturation));
+         };
+         // Shortcut overrides resolve per action: settings user layer wins over
+         // cordis.yml's `shortcuts` (same precedence as every other field);
+--- a/lib/types/theme.js
++++ b/lib/types/theme.js
+@@ -16,6 +16,9 @@
+  * so getTheme('auto') always serves the currently detected palette.
+  */
+ import { floorThemeTextColors } from './themeContrast.js';
++// dsh-overrides TH.05.2 — DSH-P75-SATURATION-LIVE: the settings
++// appearance.saturation multiplier is applied at the getTheme() chokepoint.
++import { parseRGB, toRGBColor, adjustSaturation } from './components/Spinner/spinnerUtils.js';
+ /** The built-in theme names, in display order. */
+ export const THEME_NAMES = ['dark', 'dark-ansi', 'light'];
+ /**
+@@ -46,6 +49,69 @@
+ export function getAutoThemeBase() {
+     return autoBase;
+ }
++
++// dsh-overrides TH.05.2 — DSH-P75-SATURATION-LIVE: palette saturation.
++// Settings appearance.saturation (muted|moderate|vivid) reaches this module
++// via setSettingsSaturationPref() from the settings apply. getTheme() is the
++// single palette chokepoint — built-ins, `auto`, user/file and runtime themes
++// all funnel through it — so every consumer (React ThemeProvider, markdown
++// inline code, previews) sees the same saturated palette. moderate (1.0) and
++// unset preserve the exact shared palette identity.
++const SATURATION_MULTIPLIERS = { muted: 0.6, moderate: 1.0, vivid: 1.4 };
++let settingsSaturation;
++const saturatedBuiltinCache = new Map();
++const saturatedCustomCache = new Map();
++/** Set (or clear with undefined) the settings-layer saturation mode. */
++export function setSettingsSaturationPref(value) {
++    settingsSaturation = value === 'muted' || value === 'moderate' || value === 'vivid' ? value : undefined;
++    saturatedBuiltinCache.clear();
++    saturatedCustomCache.clear();
++}
++/** The settings-layer saturation mode, or undefined when unset. */
++export function settingsSaturationPref() {
++    return settingsSaturation;
++}
++/**
++ * Apply the active saturation multiplier to every rgb()/hex palette value.
++ * Gray values keep their channels (adjustSaturation s=0 identity); ansi:*
++ * and other non-color values pass through untouched.
++ * @param palette - Concrete palette (key → color string).
++ * @returns Saturated palette, or the input reference in identity modes.
++ */
++function saturatePalette(palette) {
++    const multiplier = settingsSaturation === undefined ? 1 : SATURATION_MULTIPLIERS[settingsSaturation];
++    if (multiplier === 1)
++        return palette;
++    const saturated = {};
++    for (const [key, value] of Object.entries(palette)) {
++        const rgb = typeof value === 'string' ? parseRGB(value) : null;
++        saturated[key] = rgb ? toRGBColor(adjustSaturation(rgb, multiplier)) : value;
++    }
++    return saturated;
++}
++/** Saturate a built-in palette once per mode (identity modes share the base). */
++function saturatedBuiltin(name, palette) {
++    if (settingsSaturation === undefined || SATURATION_MULTIPLIERS[settingsSaturation] === 1)
++        return palette;
++    const cached = saturatedBuiltinCache.get(name);
++    if (cached !== undefined)
++        return cached;
++    // TH.07.1 floor runs AFTER saturation so lifted text colors stay lifted.
++    const saturated = floorThemeTextColors(saturatePalette(palette));
++    saturatedBuiltinCache.set(name, saturated);
++    return saturated;
++}
++/** Saturate a user/file theme palette (buildTheme already floored it once). */
++function saturatedCustom(name, palette) {
++    if (settingsSaturation === undefined || SATURATION_MULTIPLIERS[settingsSaturation] === 1)
++        return palette;
++    const cached = saturatedCustomCache.get(name);
++    if (cached !== undefined)
++        return cached;
++    const saturated = floorThemeTextColors(saturatePalette(palette));
++    saturatedCustomCache.set(name, saturated);
++    return saturated;
++}
+ const rgb = (hex) => {
+     const n = parseInt(hex.slice(1), 16);
+     return `rgb(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255})`;
+@@ -410,23 +476,32 @@
+ export function getTheme(themeName) {
+     switch (themeName) {
+         case 'light':
+-            return lightTheme;
++            return saturatedBuiltin('light', lightTheme);
+         // `dark` is an explicit case (not the default): built-in bases must
+         // resolve without touching the custom-theme resolver — parseCustomTheme
+         // calls getTheme(base) while the resolver may still be indexing, and a
+         // resolver round-trip there re-enters theme-file parsing recursively.
+         case 'dark':
+-            return darkTheme;
++            return saturatedBuiltin('dark', darkTheme);
+         case 'dark-ansi':
+-            return darkAnsiTheme;
++            return saturatedBuiltin('dark-ansi', darkAnsiTheme);
+         case AUTO_THEME_NAME:
+-            return autoBase === 'light' ? lightTheme : darkTheme;
++            return autoBase === 'light' ? saturatedBuiltin('light', lightTheme) : saturatedBuiltin('dark', darkTheme);
+         default: {
+             // Static file themes keep precedence over runtime contributions. A
+             // resolver that returns undefined declines the name and lets the next
+             // layer try; both layers still fall back to the dark identity below.
+             const custom = customThemeResolver?.(themeName);
+-            return custom ?? runtimeThemeResolver?.(themeName) ?? darkTheme;
++            if (custom !== undefined)
++                return saturatedCustom(themeName, custom);
++            // TH.05.2: runtime contributions saturate per resolution — hosts may
++            // re-register palettes, so only the already-floored result is reused.
++            // Identity modes (unset/moderate) return the resolver palette as-is:
++            // the pre-saturation contract had no contrast floor on this path.
++            const runtime = runtimeThemeResolver?.(themeName) ?? darkTheme;
++            if (settingsSaturation === undefined || SATURATION_MULTIPLIERS[settingsSaturation] === 1)
++                return runtime;
++            return floorThemeTextColors(saturatePalette(runtime));
+         }
+     }
+ }
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -158,19 +158,21 @@
+                 hint: 'The LIVE42-wave gate: full — everything on \(except opt-in sparklines\), custom — each Effects toggle decides, off — fully static\. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION takes precedence\.', hintDescriptions: { zh: 'LIVE42-wave 开关：full — 全部开启（可选迷你图除外），custom — 每个效果开关各自决定，off — 完全静态。环境变量 DSH_TUI_ANIMATIONS/REDUCED_MOTION 优先。', en: 'The LIVE42-wave gate: full — everything on (except opt-in sparklines), custom — each Effects toggle decides, off — fully static. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION takes precedence.', ru: 'Гейт LIVE42-wave: full — всё включено (кроме opt-in спарклайнов), custom — решает каждый тумблер Effects, off — полностью статично. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION имеет приоритет.', es: 'Compuerta LIVE42-wave: full — todo activado (salvo los sparklines opcionales), custom — decide cada interruptor de Effects, off — totalmente estático. La variable DSH_TUI_ANIMATIONS/REDUCED_MOTION tiene prioridad.' },
+             },
+             // DSH-P75-SATURATION-OPTION: palette saturation control (TH.05.1).
++            // DSH-P75-SATURATION-LIVE (TH.05.2): the row is 4-language like the
++            // rest of the hub — HB.10.2 i18n pass covers this block.
+             {
+                 path: ['appearance', 'saturation'],
+-                label: 'Palette',
++                label: 'Palette', descriptions: { zh: '调色板', en: 'Palette', ru: 'Палитра', es: 'Paleta' },
+                 kind: 'select',
+                 group: 'hub-appearance',
+                 demo: 'saturation',
+                 demoLines: 3,
+                 options: [
+-                    { value: 'muted', label: 'Muted (softened)' },
+-                    { value: 'moderate', label: 'Moderate (default)' },
+-                    { value: 'vivid', label: 'Vivid (intensified)' },
++                    { value: 'muted', label: 'Muted \(softened\)', descriptions: { zh: '柔和', en: 'Muted (softened)', ru: 'Мягкая', es: 'Suave' } },
++                    { value: 'moderate', label: 'Moderate \(default\)', descriptions: { zh: '适中（默认）', en: 'Moderate (default)', ru: 'Умеренная (по умолчанию)', es: 'Moderada (predeterminada)' } },
++                    { value: 'vivid', label: 'Vivid \(intensified\)', descriptions: { zh: '鲜艳', en: 'Vivid (intensified)', ru: 'Насыщенная', es: 'Vívida' } },
+                 ],
+-                hint: 'Color saturation — muted softens, vivid intensifies. Applied live across the whole palette.',
++                hint: 'Color saturation — muted softens, vivid intensifies\. Applied live across the whole palette\.', hintDescriptions: { zh: '色彩饱和度 — muted 柔和，vivid 增强。整个调色板实时生效。', en: 'Color saturation — muted softens, vivid intensifies. Applied live across the whole palette.', ru: 'Насыщенность цветов — muted смягчает, vivid усиливает. Применяется сразу ко всей палитре.', es: 'Saturación de color — muted suaviza, vivid intensifica. Se aplica en vivo a toda la paleta.' },
+             },
+             // dsh-overrides 93 (TH.06.1): card/block fill — off by default so
+             // subagent cards, code blocks and tool output sit on the app

@@ -1,0 +1,325 @@
+# Goal:      PI.06 — стрелки в многострочном поле ввода ходят по ВИЗУАЛЬНЫМ
+#            (перенесённым) строкам, а не по логическим: ↑/↓ сохраняют
+#            визуальную колонку и прижимаются к концу целевой строки; на
+#            первой строке ↑ и на последней ↓ не покидают черновик.
+#            История/меню команд перехватывают стрелки только при пустом
+#            поле (или в уже открытом проходе по истории), поэтому ↑ больше
+#            не затирает набранный текст. Высота редактора считается по
+#            числу визуальных строк (inline-ветка уже рисовала обёрнутые
+#            строки; лимит MAX_VISIBLE_LINES не изменён).
+# Family:    PI.06
+# Status:    live
+# Files:     lib/types/components/PromptInput.js
+# Marker:    DSH-ARROWS-VISUAL-LINES
+# Evidence:  WAVE-B-SPEC.md B1; /tmp/pi-arrows-work/visual-lines-test.mjs
+#            (18 PASS: width 40/100 chars -> 3 rows, \n, CJK wide, 5x↓ на
+#            5-й визуальной строке при 40 и 80 колонках); node --check rc=0.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+--- a/lib/types/components/PromptInput.js
++++ b/lib/types/components/PromptInput.js
+@@ -282,12 +282,15 @@
+  * placeholder text, so the terminal-painted IME preedit (pinyin) at the
+  * parked cursor can never be overlaid on anything.
+  *
+- * Multi-line: Shift+Enter inserts a newline; ↑/↓ move between lines while
+- * the input spans multiple lines (history/command selection otherwise); the
+- * visible window scrolls to keep the caret row on screen past
+- * MAX_VISIBLE_LINES. Enter submits, backspace/delete edit, ←/→ move the
+- * cursor, Tab completes the selected command, Ctrl+G opens the draft in the
+- * external editor ($VISUAL/$EDITOR), Escape clears (or closes the help
++ * Multi-line: Shift+Enter inserts a newline; ↑/↓ move the caret between
++ * VISUAL rows — the same soft-wrapped rows the renderer draws — keeping its
++ * visual column (clamped to the target row) while the input has text. History
++ * and command/file selection own the arrows only on an empty input (or while
++ * a history walk is already open); ↑ on the first row and ↓ on the last row
++ * never leave the draft. The visible window scrolls to keep the caret row on
++ * screen past MAX_VISIBLE_LINES. Enter submits, backspace/delete edit, ←/→
++ * move the cursor, Tab completes the selected command, Ctrl+G opens the draft
++ * in the external editor ($VISUAL/$EDITOR), Escape clears (or closes the help
+  * menu), `?` toggles the help menu. Windows ConPTY pipelines deliver
+  * whole lines with the Enter key lost: a trailing CR/LF in the input marks
+  * a complete line to submit.
+@@ -1348,35 +1351,46 @@
+                 setFileSelected(index => index <= 0 ? fileMatches.length - 1 : index - 1);
+                 return;
+             }
+-            // With a fold block the caret in the tail walks the TAIL's lines
+-            // (the block is one atomic row); the first tail line steps over the
++            // PI.06 (DSH-ARROWS-VISUAL-LINES): the caret walks VISUAL rows —
++            // the same wrap the renderer draws (editorInputWidth + visualLines)
++            // — keeping its visual column and clamping to the target row's
++            // end. Join rows are contiguous offsets, so `caretInText` /
++            // `clickToCursorOffset` are exact inverses there.
++            const width = editorInputWidth(columns, value, expandedRef.current, vimEnabledRef.current, expandEnabled);
++            // With a fold block the caret in the tail walks the TAIL's rows
++            // (the block is one atomic row); the first tail row steps over the
+             // block to its head.
+             if (block && cursor >= block.end) {
+-                const tailCursor = cursor - block.end;
+-                const line = cursorLine(tail, tailCursor);
+-                if (line > 0) {
+-                    const upToLineStart = tail.lastIndexOf('\n', tailCursor - 1);
+-                    const prevLineStart = upToLineStart === -1 ? 0 : tail.lastIndexOf('\n', upToLineStart - 1) + 1;
+-                    const prevLine = tail.slice(prevLineStart, upToLineStart);
+-                    setInput(value, block.end + prevLineStart + Math.min(cursorColumn(tail, tailCursor), prevLine.length));
++                const placed = caretInText(tail, width, cursor - block.end);
++                if (placed.line > 0) {
++                    setInput(value, block.end + clickToCursorOffset(tail, width, placed.line - 1, placed.visualCol));
+                     return;
+                 }
+                 setInput(value, block.start);
+                 return;
+             }
+-            const line = cursorLine(value, cursor);
+-            if (line > 0) {
+-                // Move to the previous line, clamping to its length.
+-                const upToLineStart = value.lastIndexOf('\n', cursor - 1);
+-                const prevLineStart = upToLineStart === -1 ? 0 : value.lastIndexOf('\n', upToLineStart - 1) + 1;
+-                const prevLine = value.slice(prevLineStart, upToLineStart);
+-                setInput(value, prevLineStart + Math.min(cursorColumn(value, cursor), prevLine.length));
++            if (block && cursor > block.start) {
++                // Caret parked inside the atomic chip (defensive): step to its head.
++                setInput(value, block.start);
++                return;
++            }
++            // Head side (or no block): the whole value wraps as one region.
++            const region = block ? head : value;
++            const placed = caretInText(region, width, cursor);
++            if (placed.line > 0) {
++                setInput(value, clickToCursorOffset(region, width, placed.line - 1, placed.visualCol));
+                 return;
+             }
+             if (overlayOpen && historyIndex.current < 0) {
+                 setSelectedCommand(index => index <= 0 ? suggestions.length - 1 : index - 1);
+                 return;
+             }
++            // First visual row: ↑ never STARTS a history walk while the draft
++            // has text — that would silently replace what the user is editing.
++            // An already-running walk (historyIndex >= 0, the field holds the
++            // recalled entry) still steps back through history as before.
++            if (value !== '' && historyIndex.current < 0)
++                return;
+             if (history.current.length === 0)
+                 return;
+             if (historyIndex.current < 0) {
+@@ -1397,49 +1411,43 @@
+                 setFileSelected(index => index >= fileMatches.length - 1 ? 0 : index + 1);
+                 return;
+             }
+-            // Mirror of the tail-side ↑ walk: with a fold block the caret walks
+-            // the TAIL's lines; past its last line it falls through to the
+-            // overlay/history handling below.
++            // PI.06 (DSH-ARROWS-VISUAL-LINES): mirror of the ↑ walk over the
++            // VISUAL rows of whichever region holds the caret — the TAIL with
++            // a fold block (past its last row it falls through below), the
++            // HEAD (its last row steps over the atomic chip), else the whole
++            // value.
++            const width = editorInputWidth(columns, value, expandedRef.current, vimEnabledRef.current, expandEnabled);
+             if (block && cursor >= block.end) {
+-                const tailCursor = cursor - block.end;
+-                const line = cursorLine(tail, tailCursor);
+-                const lines = tail.split('\n');
+-                if (line < lines.length - 1) {
+-                    const nextLineStart = tail.indexOf('\n', tailCursor) + 1;
+-                    const nextLineEnd = tail.indexOf('\n', nextLineStart);
+-                    const nextLine = tail.slice(nextLineStart, nextLineEnd === -1 ? tail.length : nextLineEnd);
+-                    setInput(value, block.end + nextLineStart + Math.min(cursorColumn(tail, tailCursor), nextLine.length));
++                const placed = caretInText(tail, width, cursor - block.end);
++                if (placed.line < visualLines(tail, width).length - 1) {
++                    setInput(value, block.end + clickToCursorOffset(tail, width, placed.line + 1, placed.visualCol));
+                     return;
+                 }
+             }
+             else if (block && cursor <= block.start) {
+-                // Head side: walk the HEAD's lines; its last line steps over the
+-                // block to the tail (never into history for a multi-row input).
+-                const line = cursorLine(head, cursor);
+-                const lines = head.split('\n');
+-                if (line < lines.length - 1) {
+-                    const nextLineStart = head.indexOf('\n', cursor) + 1;
+-                    const nextLineEnd = head.indexOf('\n', nextLineStart);
+-                    const nextLine = head.slice(nextLineStart, nextLineEnd === -1 ? head.length : nextLineEnd);
+-                    setInput(value, nextLineStart + Math.min(cursorColumn(head, cursor), nextLine.length));
++                const placed = caretInText(head, width, cursor);
++                if (placed.line < visualLines(head, width).length - 1) {
++                    setInput(value, clickToCursorOffset(head, width, placed.line + 1, placed.visualCol));
+                     return;
+                 }
+                 setInput(value, block.end);
+                 return;
+             }
+-            const line = cursorLine(value, cursor);
+-            const lines = value.split('\n');
+-            if (line < lines.length - 1) {
+-                const nextLineStart = value.indexOf('\n', cursor) + 1;
+-                const nextLineEnd = value.indexOf('\n', nextLineStart);
+-                const nextLine = value.slice(nextLineStart, nextLineEnd === -1 ? value.length : nextLineEnd);
+-                setInput(value, nextLineStart + Math.min(cursorColumn(value, cursor), nextLine.length));
+-                return;
++            else if (!block) {
++                const placed = caretInText(value, width, cursor);
++                if (placed.line < visualLines(value, width).length - 1) {
++                    setInput(value, clickToCursorOffset(value, width, placed.line + 1, placed.visualCol));
++                    return;
++                }
+             }
+             if (overlayOpen && historyIndex.current < 0) {
+                 setSelectedCommand(index => index >= suggestions.length - 1 ? 0 : index + 1);
+                 return;
+             }
++            // Last visual row: ↓ never STARTS a history walk (nor submits)
++            // while the field has text; an already-running walk continues.
++            if (value !== '' && historyIndex.current < 0)
++                return;
+             if (historyIndex.current < 0)
+                 return;
+             if (historyIndex.current >= history.current.length - 1) {
+@@ -1895,10 +1903,11 @@
+     // Narrow terminals: the usable width follows the real terminal down to a
+     // single column — a fixed floor of 10 would wrap far too early and park
+     // the declared cursor past the value box's actual width.
+-    // The vim badge ('INSERT '/'NORMAL ', 7 cols) sits BEFORE the value box in
+-    // the same row, so the wrap budget must shrink by its width or long lines
+-    // would be clipped at the value box's right edge.
+-    const vimBadgeCols = vimEnabled ? 7 : 0;
++    // The vim badge ('INSERT '/'NORMAL ', 7 cols) and the inline ⛶ affordance
++    // (2 cols) sit in the same row as the value box, so the wrap budget must
++    // shrink by their width or long lines would be clipped at its right edge.
++    // `editorInputWidth` owns that arithmetic for the render AND the arrow
++    // handlers (PI.06) — one budget, no drift.
+     // 补全卡片边框与输入框 idle 边框同色（plan 模式下整套面板一起变 sage
+     // 绿）。`/color` 会话强调色优先于主题 promptBorder（plan 模式仍整体走
+     // sage 绿）。`?? ''` 防御最小 mock channel（只声明用到的字段的回归脚
+@@ -1907,12 +1916,11 @@
+     // 展开态布局参数：编辑器独占整屏 —— 行号槽（宽度随逻辑行数伸缩）+
+     // 圆角边框 2 + 两侧 padding 各 1 占列，❯ 前缀 / vim 徽标 / ⛶ 按钮
+     // 全部让位；收起态额外扣掉行尾 ⛶ 按钮的 2 列。
+-    const editorLogicalLines = expanded ? value.split('\n').length : 1;
+-    const editorNoWidth = Math.max(2, String(editorLogicalLines).length);
++    // Gutter digits follow the LOGICAL line count (that is what the numbers
++    // show); the editor's vertical extent is the VISUAL (wrapped) row count.
++    const editorNoWidth = Math.max(2, String(Math.max(1, value.split('\n').length)).length);
+     const editorGutterCols = editorNoWidth + 3;
+-    const inputWidth = expanded
+-        ? Math.max(1, columns - 4 - editorGutterCols)
+-        : Math.max(1, columns - 3 - vimBadgeCols - (expandEnabled ? 2 : 0));
++    const inputWidth = editorInputWidth(columns, value, expanded, vimEnabled, expandEnabled);
+     // 展开态无视折叠块：全屏编辑就是为了看全文（foldBlock 状态保留，
+     // 收起后折叠显示恢复）。
+     const block = expanded ? null : foldBlock;
+@@ -1925,9 +1933,16 @@
+     const headRows = block ? wrapToWidth(head, inputWidth) : [];
+     const tailRows = block ? wrapToWidth(tail, inputWidth) : [];
+     const chipRow = block ? headRows.length : -1;
+-    const visualLines = block
++    // Rows the renderer actually draws (PI.06: the local was historically
++    // called `visualLines`; it is renamed so the exported `visualLines()`
++    // wrap helper is unambiguous inside this component).
++    const inputRows = block
+         ? [...headRows, '', ...tailRows]
+-        : wrapToWidth(value, inputWidth);
++        : visualLines(value, inputWidth);
++    // Editor height metric: VISUAL rows, not logical lines — one long logical
++    // line wrapped to N rows is N rows tall. Height limits stay unchanged
++    // (inline: MAX_VISIBLE_LINES; expanded: terminalRows - chrome).
++    const editorLogicalLines = expanded ? inputRows.length : 1;
+     // Caret geometry uses the FULL wrap (not `value.slice(0, cursor)`):
+     // word-wrap carry moves already-placed clusters, so a prefix wrap would
+     // disagree with the displayed rows whenever the cursor sits inside a
+@@ -1971,19 +1986,19 @@
+             if (caretVisualLine >= win + editorMaxRows)
+                 win = caretVisualLine - editorMaxRows + 1;
+         }
+-        win = Math.max(0, Math.min(win, Math.max(0, visualLines.length - editorMaxRows)));
++        win = Math.max(0, Math.min(win, Math.max(0, editorLogicalLines - editorMaxRows)));
+         expandedScrollRef.current = win;
+         windowStart = win;
+         visibleCount = editorMaxRows;
+     }
+     else {
+-        windowStart = Math.max(0, Math.min(caretVisualLine - MAX_VISIBLE_LINES + 1, visualLines.length - MAX_VISIBLE_LINES));
++        windowStart = Math.max(0, Math.min(caretVisualLine - MAX_VISIBLE_LINES + 1, inputRows.length - MAX_VISIBLE_LINES));
+         visibleCount = MAX_VISIBLE_LINES;
+     }
+-    const visibleLines = visualLines.slice(windowStart, windowStart + visibleCount);
++    const visibleLines = inputRows.slice(windowStart, windowStart + visibleCount);
+     // useInput 的滚轮分支需要这份几何（它在这些派生之前注册）。
+     if (expanded) {
+-        editorViewportRef.current = { maxRows: editorMaxRows, total: visualLines.length };
++        editorViewportRef.current = { maxRows: editorMaxRows, total: editorLogicalLines };
+     }
+     // Folded chip content: block stats + first-line preview + hover hint,
+     // all pre-truncated to the input width (the row is one line, always).
+@@ -2171,7 +2186,7 @@
+      * not to text).
+      */
+     const localToOffset = (localCol, localRow) => {
+-        const lastVisible = Math.min(visualLines.length - 1, windowStart + visibleCount - 1);
++        const lastVisible = Math.min(inputRows.length - 1, windowStart + visibleCount - 1);
+         const clamped = Math.max(windowStart, Math.min(windowStart + localRow, lastVisible));
+         // Fold prefix (▾) row: the rendered first row is truncated by prefixCols,
+         // so both the column and the wrap budget shift — without the correction
+@@ -2233,7 +2248,7 @@
+         }
+         const localCol = e.localCol - colOffset;
+         const clickedVisual = windowStart + e.localRow;
+-        const clamped = Math.max(0, Math.min(clickedVisual, visualLines.length - 1));
++        const clamped = Math.max(0, Math.min(clickedVisual, inputRows.length - 1));
+         if (block) {
+             if (clamped === chipRow)
+                 return;
+@@ -2506,11 +2521,50 @@
+     rows.push({ start: rowStart, end: offset });
+     return rows;
+ }
+-/** Wrap text to `width` columns via {@link wrapLineRows} (newlines honoured). */
+-function wrapToWidth(text, width) {
++/**
++ * Wrap text to `width` columns via {@link wrapLineRows} (newlines honoured).
++ * This is the EXACT row list the prompt renders: arrows, clicks and the caret
++ * geometry all derive from it, so visual navigation inside the editor can
++ * never drift from what the user sees. Exported for the PI.06 probe.
++ * @param {string} text
++ * @param {number} width - usable columns (>= 1).
++ * @returns {string[]} one string per visual row.
++ */
++export function visualLines(text, width) {
+     return text.split('\n').flatMap(line => wrapLineRows(line, width).map(r => line.slice(r.start, r.end)));
+ }
+ /**
++ * Back-compat alias for {@link visualLines} (the renderer's original name).
++ * @param {string} text
++ * @param {number} width
++ * @returns {string[]}
++ */
++function wrapToWidth(text, width) {
++    return visualLines(text, width);
++}
++/**
++ * Usable width of the editable value box. ONE definition for the render and
++ * the key handlers, so ↑/↓ wrap at exactly the columns the user sees: the vim
++ * badge (7 cols) and the ⛶ affordance (2 cols) share the row inline, while
++ * the expanded editor reserves a gutter whose width follows the LOGICAL
++ * line-number count (the numbers themselves stay logical).
++ * @param {number} columns - terminal width in cells.
++ * @param {string} text - current input value (fold block included).
++ * @param {boolean} expanded - fullscreen draft editor is open.
++ * @param {boolean} vimEnabled - vim badge is rendered.
++ * @param {boolean} expandEnabled - inline ⛶ affordance is rendered.
++ * @returns {number} usable columns for the text (>= 1).
++ */
++function editorInputWidth(columns, text, expanded, vimEnabled, expandEnabled) {
++    const vimBadgeCols = vimEnabled ? 7 : 0;
++    const logicalLines = Math.max(1, text.split('\n').length);
++    const editorNoWidth = Math.max(2, String(logicalLines).length);
++    const editorGutterCols = editorNoWidth + 3;
++    return expanded
++        ? Math.max(1, columns - 4 - editorGutterCols)
++        : Math.max(1, columns - 3 - vimBadgeCols - (expandEnabled ? 2 : 0));
++}
++/**
+  * Locate `offset` in the wrapped layout of `text`. Uses the full wrap —
+  * not a prefix — so a cursor inside a carried word maps to the displayed
+  * row. At a wrap join the caret stays on the earlier row (after the space).

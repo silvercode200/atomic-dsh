@@ -1,0 +1,210 @@
+# Goal:      narrow-resize guard: дегенеративный WINCH (13x18) не перекладывает
+#            inline-транскрипт; вьюпорт ScrollBox клампится к termRows-footer
+# Family:    IL.08
+# Status:    live
+# Files:     lib/types/ink/ink.js,
+#            lib/types/ink/components/ScrollBox.js,
+#            lib/types/screens/Chat.js
+# Marker:    DSH-INLINE-NARROW-RESIZE-GUARD
+# Evidence:  geometry-trace pid 3149445 (geometry-2026-10-31.jsonl):
+#            (termRows 37, cols 56) <-> (18, 13) at 14:10:05 / 14:13:39 /
+#            14:16:03 / 14:16:21 / 14:16:50; total 1610 -> 5940; note
+#            `viewport 49 at termRows 18`; note `(56 cols, 56 rows)`.
+#            session.jsonl.zstd of the same session: source text intact
+#            (`Регресс: реферальные...`, `124 падения против 128 в бейзлайне`,
+#            `Что осталось от волны 1`, `Волна 2`) -> garble is repaint-only.
+
+--- a/lib/types/ink/ink.js
++++ b/lib/types/ink/ink.js
+@@ -66,6 +66,20 @@
+ // applied, at most 40ms after the last event.
+ const RESIZE_DEBOUNCE_MS = 40;
+ // DSH-WINCH-BLIP-HOLD: 40ms trailing debounce — WINCH blip must not reach layout
++// DSH-INLINE-NARROW-RESIZE-GUARD: a sub-floor terminal size must not reach the
++// layout. In inline mode the transcript IS the terminal scrollback: rows are
++// emitted hard-wrapped at the frame width (Text.js textWrap 'wrap' breaks
++// mid-word) and the diff never rewrites rows above viewportY (log-update.js
++// `if (y < viewportY) return`). A layout-swap blip that dips through 13
++// columns therefore deposits mid-word fragments at one width beside rows at
++// another, permanently (geometry-trace pid 3149445: 56x37 <-> 13x18,
++// total 1610 -> 5940). Hold the last good layout until the sub-floor size has
++// persisted DEGENERATE_SETTLE_MS; a genuine narrow pane is still adopted, and
++// while held onRender's drift check refuses to paint, so nothing is written
++// at the degenerate width.
++const MIN_LAYOUT_COLS = 40;
++const MIN_LAYOUT_ROWS = 10;
++const DEGENERATE_SETTLE_MS = 1500;
+ // Cached per-Ink-instance, invalidated on resize. frame.cursor.y for
+ // alt-screen is always terminalRows - 1 (renderer.ts).
+ function makeAltScreenParkPatch(terminalRows) {
+@@ -105,6 +119,13 @@
+     // trailing timer that applies it (see handleResize/flushResize).
+     resizeTimer = null;
+     pendingResize = null;
++    // Narrow-resize guard state: Date.now() when a sub-floor size was first
++    // requested (see MIN_LAYOUT_COLS); null while the applied size is sane.
++    subFloorSince = null;
++    // One-shot timer that adopts a sub-floor size once it has persisted —
++    // without it an idle session would hold the old layout forever because
++    // nothing else re-invokes applyResize.
++    subFloorTimer = null;
+     // Every scheduled microtask carries the generation that created it. Immediate
+     // renders invalidate older trailing work before it can append an old frame.
+     renderGeneration = 0;
+@@ -346,8 +367,14 @@
+         const cols = this.options.stdout.columns || 80;
+         const rows = this.options.stdout.rows || 24;
+         // Same size already applied → nothing to do (no repaint).
+-        if (cols === this.terminalColumns && rows === this.terminalRows && this.resizeTimer === null)
++        if (cols === this.terminalColumns && rows === this.terminalRows && this.resizeTimer === null) {
++            // The terminal is back at the applied (sane) size: a held sub-floor
++            // blip has ended, so the next one must get its own full settle
++            // window instead of inheriting this latch.
++            if (cols >= MIN_LAYOUT_COLS && rows >= MIN_LAYOUT_ROWS)
++                this.subFloorSince = null;
+             return;
++        }
+         // Same target already pending: do NOT push the timer out. onRender's
+         // drift check calls handleResize() once per frame while the live size
+         // differs from the cached one; resetting on those identical calls
+@@ -370,8 +397,11 @@
+             return;
+         // A blip that reverted to the applied size lands here as a no-op: the
+         // layout and the screen never saw it.
+-        if (pending.cols === this.terminalColumns && pending.rows === this.terminalRows)
++        if (pending.cols === this.terminalColumns && pending.rows === this.terminalRows) {
++            if (pending.cols >= MIN_LAYOUT_COLS && pending.rows >= MIN_LAYOUT_ROWS)
++                this.subFloorSince = null;
+             return;
++        }
+         this.applyResize(pending.cols, pending.rows);
+     };
+     // Apply a settled size change: sync the cache, invalidate everything laid
+@@ -383,6 +413,43 @@
+         // frame resets and renders.
+         if (cols === this.terminalColumns && rows === this.terminalRows)
+             return;
++        // Narrow-resize guard (MIN_LAYOUT_COLS): a sub-floor size is held for
++        // DEGENERATE_SETTLE_MS before it is allowed to re-lay-out the
++        // transcript. Returning early leaves terminalColumns/Rows at the last
++        // good size, so onRender's drift check keeps refusing to paint against
++        // the live degenerate size — no 13-column hard-wrapped rows enter the
++        // scrollback. A persistent narrow pane is adopted on a later flush.
++        const degenerate = cols < MIN_LAYOUT_COLS || rows < MIN_LAYOUT_ROWS;
++        if (degenerate) {
++            const now = Date.now();
++            if (this.subFloorSince === null)
++                this.subFloorSince = now;
++            const remaining = DEGENERATE_SETTLE_MS - (now - this.subFloorSince);
++            if (remaining > 0) {
++                // A genuine narrow pane must still be adopted even when the app
++                // is idle (no frames scheduled to re-drive this path), so arm a
++                // one-shot timer for the end of the settle window.
++                if (this.subFloorTimer === null) {
++                    this.subFloorTimer = setTimeout(() => {
++                        this.subFloorTimer = null;
++                        if (this.isUnmounted)
++                            return;
++                        const out = this.options.stdout;
++                        const at = { cols: out.columns || 80, rows: out.rows || 24 };
++                        if (at.cols !== this.terminalColumns || at.rows !== this.terminalRows)
++                            this.applyResize(at.cols, at.rows);
++                    }, remaining);
++                }
++                return;
++            }
++        }
++        else {
++            this.subFloorSince = null;
++        }
++        if (this.subFloorTimer !== null) {
++            clearTimeout(this.subFloorTimer);
++            this.subFloorTimer = null;
++        }
+         noteFrameCause('resize');
+         this.terminalColumns = cols;
+         this.terminalRows = rows;
+@@ -1324,6 +1391,10 @@
+             clearTimeout(this.resizeTimer);
+             this.resizeTimer = null;
+         }
++        if (this.subFloorTimer !== null) {
++            clearTimeout(this.subFloorTimer);
++            this.subFloorTimer = null;
++        }
+         this.pendingResize = null;
+         this.app?.detachForShutdown();
+         // Shutdown bypasses the normal unmount path, so release the process and
+
+--- a/lib/types/ink/components/ScrollBox.js
++++ b/lib/types/ink/components/ScrollBox.js
+@@ -68,8 +68,13 @@
+ // instead, where it reads as ordinary empty terminal space. No-op whenever
+ // the content fills the viewport (no slack for justifyContent to consume),
+ // so scroll/culling behavior is untouched.
+-function ScrollBox({ children, ref, stickyScroll, contentJustify, ...style }) {
++function ScrollBox({ children, ref, stickyScroll, contentJustify, maxViewportHeight, ...style }) {
+     const domRef = useRef(null);
++    // IL.08.1 narrow-resize guard: the imperative handle is built once (empty
++    // deps), so the viewport clamp must be read through a ref — a plain prop
++    // closure would freeze the first render's value.
++    const maxViewportRef = useRef(maxViewportHeight);
++    maxViewportRef.current = maxViewportHeight;
+     // scrollTo/scrollBy bypass React: they mutate scrollTop on the DOM node,
+     // mark it dirty, and call the root's throttled scheduleRender directly.
+     // The Ink renderer reads scrollTop from the node — no React state needed,
+@@ -249,7 +254,9 @@
+                 return content?.yogaNode?.getComputedHeight() ?? domRef.current?.scrollHeight ?? 0;
+             },
+             getViewportHeight() {
+-                return domRef.current?.scrollViewportHeight ?? 0;
++                const vh = domRef.current?.scrollViewportHeight ?? 0;
++                const cap = maxViewportRef.current;
++                return cap === undefined ? vh : Math.min(vh, cap);
+             },
+             getViewportTop() {
+                 return domRef.current?.scrollViewportTop ?? 0;
+@@ -313,6 +320,12 @@
+             flexGrow: style.flexGrow ?? 0,
+             flexShrink: style.flexShrink ?? 1,
+             ...style,
++            // IL.08.1 narrow-resize guard: never let the viewport claim more
++            // rows than the pane leaves after the footer. At 13 columns the
++            // wrapped footer forced this box to 49 rows on an 18-row terminal
++            // (geometry-trace note `viewport 49 at termRows 18`), so the frame
++            // outgrew the pane and log-update's viewportY math desynced.
++            ...(maxViewportHeight !== undefined ? { maxHeight: maxViewportHeight } : {}),
+             overflowX: 'scroll',
+             overflowY: 'scroll'
+         }, ...stickyScroll ? {
+
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -3514,6 +3514,18 @@
+     // overridden by settings appearance.background, always overridden by
+     // env DSH_TUI_BACKGROUND. undefined = the terminal's own default.
+     const appBackground = resolveAppBackground(process.env.DSH_TUI_BACKGROUND, channel.appearance?.background, getTheme(themeName).appBackground);
++    // IL.08.1 narrow-resize guard: cap the inline ScrollBox viewport at the
++    // rows the pane leaves after the footer. A degenerate resize wraps the
++    // footer into many rows and previously forced the viewport PAST termRows
++    // (geometry-trace: `viewport 49 at termRows 18`, 13 columns), so the frame
++    // outgrew the pane and log-update's viewportY bookkeeping drifted. The
++    // footer height is read from the previous layout pass, like the pin latch
++    // above; a missing/zero measurement leaves the clamp off (first frame).
++    const inlineFooterYoga = inlineFooterRef.current?.yogaNode?.getComputedHeight();
++    const inlineScrollMaxHeight = !fullscreen && terminalRows > 0 &&
++        Number.isFinite(inlineFooterYoga) && inlineFooterYoga > 0
++        ? Math.max(1, terminalRows - Math.ceil(inlineFooterYoga))
++        : undefined;
+     // DSH-P73-INLINE-FULLHEIGHT: the inline frame is ALWAYS exactly
+     // terminalRows tall (Direction A, TG-DSH-MKS4-20260928). height +
+     // flexShrink 0 apply unconditionally outside fullscreen — the pin/unpin
+@@ -3526,7 +3538,7 @@
+     // frame fills the pane so the input frame sits at the terminal foot
+     // (MKS4 bug-2). terminalRows <= 0 (degenerate) keeps the old
+     // unbounded flow instead of a zero-height frame.
+-    return (_jsxs(Box, { ref: wakeTickRef, backgroundColor: appBackground, flexDirection: "column", flexGrow: 1, width: "100%", justifyContent: "flex-end", ...(fullscreen || terminalRows <= 0 ? {} : { height: terminalRows, flexShrink: 0 }), children: [_jsxs(Box, { flexDirection: "row", flexGrow: channel.rows.length > 0 ? 1 : 0, flexShrink: 1, width: "100%", children: [_jsxs(ScrollBox, { ref: setHandle, flexDirection: "column", flexGrow: 1, flexShrink: 1, stickyScroll: true,
++    return (_jsxs(Box, { ref: wakeTickRef, backgroundColor: appBackground, flexDirection: "column", flexGrow: 1, width: "100%", justifyContent: "flex-end", ...(fullscreen || terminalRows <= 0 ? {} : { height: terminalRows, flexShrink: 0 }), children: [_jsxs(Box, { flexDirection: "row", flexGrow: channel.rows.length > 0 ? 1 : 0, flexShrink: 1, width: "100%", children: [_jsxs(ScrollBox, { ref: setHandle, flexDirection: "column", flexGrow: 1, flexShrink: 1, stickyScroll: true, maxViewportHeight: inlineScrollMaxHeight,
+                 // dsh-overrides 23: pinned-frame slack goes ABOVE the
+                 // transcript (content hugs the footer) — see ScrollBox's
+                 // contentJustify doc. Without it, collapsing the todo list

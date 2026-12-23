@@ -1,0 +1,85 @@
+# Goal:      DSH-SUBAGENT-STACK-NOGAP: a run of back-to-back subagent cards in
+#            the transcript is a FLAT STACK — no blank line between the cards.
+#            Upstream CC addMargin gives EVERY rendered block a 1-row top
+#            margin except the first; a subagent card already stacks its own
+#            rows, so a stack of six cards was six blank lines taller than its
+#            content (user 2026-11-03: "волны скачут, пропуски чрезмерны",
+#            Image #12 — Волна C/D/E/F cards pushed apart). The margin pre-pass
+#            moves into an exported pure computeRowMargins: a subagent row
+#            directly under another subagent row gets addMargin=false; the
+#            first card of the run, and every other boundary (assistant→tool,
+#            user→assistant, tool→assistant), keeps the upstream 1-row margin.
+#            Margin stays OUT of the height signature — no cache desync.
+# Family:    CH.09
+# Status:    live
+# Files:     lib/types/components/MessageList.js
+# Marker:    DSH-SUBAGENT-STACK-NOGAP
+# Evidence:  node --test tests/subagent-stack-nogap.test.js → 0 fail:
+#            computeRowMargins of a 6-card stack marks only the FIRST card
+#            margin=true (the rest false); no card is wider than `columns`
+#            (SubagentMessage clips label/meta by the width budget).
+# Upstream:  not-applicable
+# Added:     2026-11-03
+
+--- a/lib/types/components/MessageList.js
++++ b/lib/types/components/MessageList.js
+@@ -111,6 +111,40 @@
+  * (parts.slice()).
+  */
+ const signatureScratch = [];
++/**
++ * dsh-overrides CH.09.1 — DSH-SUBAGENT-STACK-NOGAP: per-row top-margin map for
++ * the transcript. Mirrors the CC "every rendered block gets a 1-row top
++ * margin except the first" rule, with ONE exception: a run of consecutive
++ * `subagent` rows is a FLAT STACK — the cards sit directly on each other with
++ * no blank line between them (the project rule "список субагентов — плоская
++ * стопка без пустых промежутков"). A subagent card already stacks its own
++ * rows; a second row push + the card's own gap made a stack of six cards six
++ * blank lines taller than its content (user: "волны скачут, пропуски
++ * чрезмерны"). Every other boundary — the first row, assistant→tool,
++ * user→assistant, tool→assistant — keeps the upstream 1-row margin.
++ *
++ * Pure and allocation-light: a Map with one entry per rendered row, keyed by
++ * row id. Exported so the flat-stack contract is unit-testable without a
++ * terminal.
++ *
++ * @param {ReadonlyArray<{id: (string|number), kind: string}>} rows - Rendered
++ *   rows in paint order (the post-filter, post-virtualization `out` list).
++ * @returns {Map<(string|number), boolean>} row id → true when the row carries
++ *   a 1-row top margin, false otherwise.
++ */
++export function computeRowMargins(rows) {
++    const margins = new Map();
++    let prevKind;
++    for (const row of rows) {
++        // Flat subagent stack: a subagent card directly under another subagent
++        // card gets NO top margin (only the first card in the run keeps its
++        // 1-row separator from whatever precedes the stack).
++        const stacked = prevKind === 'subagent' && row.kind === 'subagent';
++        margins.set(row.id, prevKind !== undefined && !stacked);
++        prevKind = row.kind;
++    }
++    return margins;
++}
+ function signatureParts(row, columns, expanded, expandedRows, streamViewToggledRows, thinkingVisible, thinkingFold, diffLayout, foldTerminalCommand, model, failureHintRowId, failureHint, displayTextLen) {
+     signatureScratch.length = 0;
+     // Universal height inputs: width reflows every row; kind switches height
+@@ -228,14 +262,10 @@
+         // CC addMargin: every rendered block gets a 1-row top margin except the
+         // first. Pre-pass over the FULL list so a windowed row keeps the exact
+         // spacing it would have in a fully-mounted list.
+-        const margins = new Map();
+-        {
+-            let prev;
+-            for (const row of out) {
+-                margins.set(row.id, prev !== undefined);
+-                prev = row.kind;
+-            }
+-        }
++        // dsh-overrides CH.09.1 — DSH-SUBAGENT-STACK-NOGAP: a run of back-to-back
++        // subagent cards is a flat stack (no blank line between them); the
++        // decision lives in the exported computeRowMargins so it is unit-tested.
++        const margins = computeRowMargins(out);
+         const streamBits = new Uint8Array(rows.length);
+         for (let i = 0; i < rows.length; i++)
+             streamBits[i] = rows[i].streaming === true ? 1 : 0;

@@ -1,0 +1,31 @@
+# Goal:      Списки вопросов (AskUserQuestionPanel): выбранный пункт
+#            выделяется ЦВЕТОМ, БЕЗ bold. Снят `bold` с маркера и с label;
+#            цвет `claude` у маркера и label когда focused ИЛИ selected.
+#            Номера (`1.`, `2.`, …) сохранены (колонка numberWidth не
+#            меняется); номера не сдвигают текст и не меняют высоту строки.
+#            PlanReviewPanel.js НЕ входит в этот патч (зона PI.05.x).
+# Family:    PI.09
+# Status:    live
+# Files:     lib/types/components/questions/AskUserQuestionPanel.js
+# Marker:    DSH-QUESTION-COLOR-SELECT
+# Evidence:  node --test tests/question-panels-color-select.test.mjs → 0 fail
+#            (нет bold на option-row; color claude; `${absoluteIndex + 1}.`
+#            сохранён). Маркер-строка DSH-QUESTION-COLOR-SELECT присутствует
+#            в AskUserQuestionPanel.js.
+# Upstream:  not-applicable
+# Added:     2026-11-03
+--- a/lib/types/components/questions/AskUserQuestionPanel.js
++++ b/lib/types/components/questions/AskUserQuestionPanel.js
+@@ -367,7 +367,11 @@
+                 const description = windowedOptions
+                     ? option.description?.replace(/\s+/gu, ' ').trim()
+                     : option.description;
+-                return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(absoluteIndex), onMouseEnter: () => setHoverIndex(absoluteIndex), onMouseLeave: () => setHoverIndex(current => (current === absoluteIndex ? -1 : current)), backgroundColor: hoverIndex === absoluteIndex && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: focused, children: pointer }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: selected, children: selected ? (multiSelect ? CHECKED : '●') : UNCHECKED }) }), _jsx(Box, { width: numberWidth, flexShrink: 0, children: _jsx(Text, { dimColor: true, children: `${absoluteIndex + 1}.` }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1 + (focused ? focusSlide : 0), children: [_jsx(Text, { bold: focused || selected, color: focused ? 'claude' : undefined, wrap: windowedOptions ? 'truncate' : 'wrap', children: label }), description !== undefined && (_jsx(Text, { dimColor: true, wrap: windowedOptions ? 'truncate' : 'wrap', children: description }))] })] }, `${absoluteIndex}:${option.label}`));
++                // DSH-QUESTION-COLOR-SELECT (dsh-overrides PI.09.1): the
++                // selected row is highlighted by COLOUR (claude) alone — no
++                // bold on the marker or the label. The `1.` numbers, their
++                // width column and the row height are untouched.
++                return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(absoluteIndex), onMouseEnter: () => setHoverIndex(absoluteIndex), onMouseLeave: () => setHoverIndex(current => (current === absoluteIndex ? -1 : current)), backgroundColor: hoverIndex === absoluteIndex && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, children: pointer }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused || selected ? 'claude' : undefined, children: selected ? (multiSelect ? CHECKED : '●') : UNCHECKED }) }), _jsx(Box, { width: numberWidth, flexShrink: 0, children: _jsx(Text, { dimColor: true, children: `${absoluteIndex + 1}.` }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1 + (focused ? focusSlide : 0), children: [_jsx(Text, { color: focused || selected ? 'claude' : undefined, wrap: windowedOptions ? 'truncate' : 'wrap', children: label }), description !== undefined && (_jsx(Text, { dimColor: true, wrap: windowedOptions ? 'truncate' : 'wrap', children: description }))] })] }, `${absoluteIndex}:${option.label}`));
+             }), hideCustomInput ? null : renderInputRow()] }));
+     const hintParts = inputFocused
+         ? [

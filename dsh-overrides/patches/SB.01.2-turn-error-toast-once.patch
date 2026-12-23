@@ -1,0 +1,48 @@
+# Goal:      turn-error показывается ОДИН раз и не сжимает футер:
+#            notice-строка остаётся единственным sink-ом ошибки турна (toast
+#            убран ровно на этом call site, остальные notify не тронуты), а
+#            слот уведомлений футера всегда смонтирован высотой 1 (пустая
+#            строка без текста) — исчезновение уведомления больше не
+#            уменьшает футер на строку и не заводит inline shrink-ветку.
+# Family:    SB.01
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js,
+#            lib/types/components/PromptInput.js
+# Marker:    DSH-NOTICE-SLOT-ALWAYS-MOUNTED
+# Evidence:  TG-DSH-SUBAGENT-CARD-DUP-20261028; план
+#            ~/.claude/plans/glittery-booping-lemon.md п.4;
+#            channel.js turn/end notice + PromptInput.js notice slot
+# Upstream:  not-applicable
+# Added:     2026-10-28 (TG-DSH-SUBAGENT-CARD-DUP-20261028, волна 3)
+# Absorbed:  SB.01.1-glitch-toast (2026-11-02 — слот уведомления: in-flow + always-mounted одним патчем)
+
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -6953,7 +6953,11 @@
+                 const detail = reason.kind === 'error' ? cleanRenderText(reason.error.message, NOTICE_CELLS) : '';
+                 state.rows.push({ id: nextRowId, kind: 'notice', text: `turn ${reason.kind}${detail ? ` · ${detail}` : ''}` });
+                 nextRowId += 1;
+-                state.notify(t('turn-failed', { detail: detail ? ` · ${detail}` : '' }), { color: 'error', timeoutMs: 8000 });
++                // DSH-TURN-ERROR-TOAST-ONCE: the notice row above is the ONE
++                // surface for a turn error. Toasting the same text again
++                // duplicated it in two sinks and, when the 8s toast expired,
++                // shrank the footer by a row (the inline scrollback duplicate
++                // family). Other toast call sites are untouched.
+                 break;
+             }
+             case 'request/context':
+--- a/lib/types/components/PromptInput.js
++++ b/lib/types/components/PromptInput.js
+@@ -2453,7 +2453,11 @@
+                                 : undefined, rows: peekVisualLines.map((row, index) => (_jsx(Text, { wrap: "truncate-end", children: row }, index))), onRowPick: () => {
+                                 updateFoldBlock(null);
+                                 setHovered(false);
+-                            } }) }))] })), lastNotification && (_jsx(Box, { position: "absolute", marginTop: -1, height: 1, width: "100%", paddingLeft: 2, paddingRight: 1, flexDirection: "column", justifyContent: "flex-end", overflow: "hidden", children: _jsx(Box, { justifyContent: "flex-end", children: _jsx(Text, { color: lastNotification.color, dimColor: !lastNotification.color, wrap: "truncate", children: lastNotification.text }) }) })), _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: true, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
++                            } }) }))] })), // DSH-NOTICE-SLOT-ALWAYS-MOUNTED: the notice row is a constant one-cell
++                // slot, blank when there is no notification. Unmounting it on
++                // dismissal shrank the footer by a row and fed the inline
++                // renderer's shrink branch (stale/duplicate scrollback rows).
++                _jsx(Box, { height: 1, width: "100%", paddingLeft: 2, paddingRight: 1, flexDirection: "column", justifyContent: "flex-end", overflow: "hidden", children: _jsx(Box, { justifyContent: "flex-end", children: _jsx(Text, { color: lastNotification?.color, dimColor: !lastNotification?.color, wrap: "truncate", children: lastNotification?.text ?? ' ' }) }) }), _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: true, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
+                                 event.stopImmediatePropagation();
+                                 toggleExpand();
+                             }, onMouseEnter: () => {

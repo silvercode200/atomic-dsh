@@ -1,0 +1,81 @@
+# Goal:      Subagent tool-name recognition (wave 1/3 of the subagent-card
+#            doubling fix): role-pinned spawn tools (subagent_exec/_research/
+#            _review/_control) and `send_message` are delegation calls, so a
+#            pinned spawn stops rendering an extra plain tool card next to the
+#            subagent card. `send_message` is a followup, not a spawn: its card
+#            is suppressed only when the target already has a subagent row,
+#            otherwise the control call would vanish from the transcript.
+# Family:    TG.13
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js
+# Evidence:  TG-DSH-SUBAGENT-CARD-DUP-20261028 node 3 (tool names);
+#            plan ~/.claude/plans/glittery-booping-lemon.md «Кодовые факты»
+#            (SUBAGENT_TOOL_NAMES без subagent_exec/research/review/control
+#            и send_message → лишняя tool-карточка).
+# Upstream:  not-applicable
+# Added:     2026-10-28
+# Marker:    DSH-SUBAGENT-TOOL-NAMES
+
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -309,6 +309,14 @@
+     'subagent_claude_code',
+     'subagent_codex',
+     'spawn_task',
++    // DSH-SUBAGENT-TOOL-NAMES: role-pinned spawn/control tools and
++    // `send_message` are delegation calls too; without them the spawn renders
++    // a second (plain tool) card next to the subagent card.
++    'subagent_exec',
++    'subagent_research',
++    'subagent_review',
++    'subagent_control',
++    'send_message',
+ ]);
+ function isSubagentToolName(name) {
+     return SUBAGENT_TOOL_NAMES.has(name.toLowerCase());
+@@ -6663,16 +6671,37 @@
+                 // row, so the raw args/result card would only duplicate it. The call
+                 // still runs - only its transcript rendering is suppressed.
+                 if (isSubagentToolName(event.data.name)) {
+-                    try {
+-                        const args = JSON.parse(event.data.arguments);
+-                        if (typeof args.description === 'string' && args.description)
+-                            pendingTaskDescriptions.push(args.description);
++                    // DSH-SUBAGENT-TOOL-NAMES: `send_message` is a followup to
++                    // an EXISTING subagent, not a spawn. Suppress its card only when
++                    // the target already has a row; a control call to an unknown
++                    // agent stays visible (otherwise the call disappears entirely).
++                    let suppressed = true;
++                    if (event.data.name.toLowerCase() === 'send_message') {
++                        suppressed = false;
++                        try {
++                            const args = JSON.parse(event.data.arguments);
++                            if (typeof args.subagent_id === 'string' && subagentRowsByAgentId.has(args.subagent_id))
++                                suppressed = true;
++                        }
++                        catch {
++                            // Unparseable args → render the card (never hide a call).
++                        }
+                     }
+-                    catch {
+-                        // Unparseable args leave the queue untouched; the card falls back
+-                        // to the provider label.
++                    else {
++                        // Task descriptions queue in call order; each FIRST
++                        // subagent/start consumes the oldest one.
++                        try {
++                            const args = JSON.parse(event.data.arguments);
++                            if (typeof args.description === 'string' && args.description)
++                                pendingTaskDescriptions.push(args.description);
++                        }
++                        catch {
++                            // Unparseable args leave the queue untouched; the card falls back
++                            // to the provider label.
++                        }
+                     }
+-                    break;
++                    if (suppressed)
++                        break;
+                 }
+                 // Reasoning that led to a tool call is done thinking — fold the
+                 // preview now, before the tool card grows the transcript past it

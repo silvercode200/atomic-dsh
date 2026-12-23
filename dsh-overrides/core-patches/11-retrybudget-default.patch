@@ -1,0 +1,33 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -88,18 +88,25 @@
+ // бюджетом от первого durable llm/retry события цепочки; cap задержки поднят
+ // до max(policy.maxDelayMs, DSH_RETRY_MAX_DELAY_MS=120s). AUTH не ретраится
+ // (фильтр retryableCodes стоит раньше по коду). Исчерпание бюджета — тот же
+-// vanilla-путь (turn/end error). Env отсутствует/0/битое — поведение
+-// байт-идентично vanilla. Аномалии (нет event.time и т.п.) деградируют в
+-// счётчик, никогда не дают бесконечный ретрай.
++// vanilla-путь (turn/end error). Env отсутствует — дефолт 60 минут (core 11);
++// env=0/пустое/битое — поведение байт-идентично vanilla. Аномалии (нет
++// event.time и т.п.) деградируют в счётчик, никогда не дают бесконечный ретрай.
++// dsh-overrides core 11: retry budget default — 60-минутный wall-clock бюджет
++// без env (TG-DSH-DEBTS-20261222 d6). Юзер env не запускает; прежний
++// per-provider 37×120s fallback жил только при запиненном retryPolicy. Явный
++// env остаётся override: положительные минуты заменяют дефолт, 0/мусор/пусто
++// выключают бюджет (vanilla maxRetries), смысл env не изменён. 60 мин = старый
++// практический потолок 37×120s; AUTH отсеивается retryableCodes до бюджета.
++const DSH_RETRY_DEFAULT_BUDGET_MIN = 60;
+ function dshPatchRetryBudgetMs() {
+ 	try {
+ 		const raw = process.env.DSH_RETRY_BUDGET_MIN;
+-		if (raw === void 0 || raw === null) return 0;
++		if (raw === void 0 || raw === null) return DSH_RETRY_DEFAULT_BUDGET_MIN * 60000;
+ 		const minutes = Number(String(raw).trim());
+ 		if (!Number.isFinite(minutes) || minutes <= 0) return 0;
+ 		return minutes * 60000;
+ 	} catch {
+-		return 0;
++		return DSH_RETRY_DEFAULT_BUDGET_MIN * 60000;
+ 	}
+ }
+ function dshPatchRetryCapMs() {

@@ -1,0 +1,286 @@
+# Goal:      Compact, fixed-two-row subagent card in the transcript (wave 2/3 of
+#            the subagent-card doubling fix). Header is
+#            `label · done/total · duration · Nkt` with one status glyph and no
+#            prefix word, model/effort/tool-count noise; the second row always
+#            exists (current sub-task, else the last tool name, else blank), so
+#            running and settled cards share one height. Waterfall, the
+#            `✓<tool>` line, args-preview and the 20-cell width floor are gone.
+#            Width budget is computed from real content via stringWidth; every
+#            metadata field is whole-or-dropped, the label alone clips.
+# Family:    TG.14
+# Status:    live
+# Files:     lib/types/components/Chat/SubagentMessage.js
+# Evidence:  TG-DSH-SUBAGENT-CARD-DUP-20261028 wave 2; plan
+#            ~/.claude/plans/glittery-booping-lemon.md; user target view
+#            «Сбор фактов · 2/6 · 7m54s · 44kt» + one sub-task row.
+# Upstream:  not-applicable
+# Added:     2026-10-28
+# Marker:    DSH-SUBAGENT-CARD-COMPACT
+
+--- a/lib/types/components/Chat/SubagentMessage.js
++++ b/lib/types/components/Chat/SubagentMessage.js
+@@ -1,35 +1,61 @@
+-import { jsx as _jsx, Fragment as _Fragment, jsxs as _jsxs } from "react/jsx-runtime";
++import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
+ import React from 'react';
+ import { Box, Text, useAnimationFrame, useTerminalSize } from '../../ui.js';
+-import { t } from '../../i18n.js';
+-import { resolvePreset } from '../activityFrames.js';
+-import { toolNameColor } from '../messages/AssistantToolUseMessage.js';
+ import { stringWidth } from '../../ink/stringWidth.js';
+-import { isMinimalMode } from '../../minimalMode.js';
+-/** The waterfall window is a Kimi Code style constant-height region. */
+-const WATERFALL_ROWS = 3;
+-/** Card left padding + the `│ ` gutter prefix. */
+-const WATERFALL_GUTTER = 4;
+-function duration(ms = 0) {
+-    const seconds = Math.floor(ms / 1000);
+-    return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
+-}
+-function tokens(row) {
+-    const total = row.tokens?.total ?? ((row.tokens?.input ?? 0) + (row.tokens?.output ?? 0) || 0);
+-    return total > 0 ? `${total} tok` : '- tok';
+-}
+-function status(row) {
+-    const minimal = isMinimalMode();
+-    if (row.status === 'completed')
+-        return { glyph: minimal ? '✓' : '🟢', label: t('subagent-status-completed'), color: minimal ? undefined : 'success' };
+-    if (row.status === 'failed')
+-        return { glyph: minimal ? '×' : '🔴', label: t('subagent-status-failed'), color: minimal ? undefined : 'error' };
+-    if (row.status === 'cancelled')
+-        return { glyph: minimal ? '×' : '🔴', label: t('subagent-status-cancelled'), color: minimal ? undefined : 'error' };
+-    return { glyph: minimal ? '·' : '🟡', label: t('subagent-status-running'), color: minimal ? undefined : 'warning' };
++// dsh-overrides 82 — DSH-SUBAGENT-CARD-COMPACT: the transcript card is a
++// fixed TWO-row block — header + current sub-task — identical in running and
++// settled state. Per-chunk stream updates therefore never change the row
++// height (MessageList's subagent signature is a constant too).
++// dsh-overrides 53: header width governance is retained: the header keeps a
++// cell budget, metadata is whole-or-dropped and ` · ` separators sit only
++// between rendered fields; 82 compacts those fields and clips only the label.
++/** Separator between header fields: ` · ` (the row has no Box gap). */
++const HEADER_SEP = ' · ';
++/** Separator cost in terminal cells. */
++const HEADER_SEP_CELLS = stringWidth(HEADER_SEP);
++/** A short label must stay readable before metadata starts dropping. */
++const LABEL_FLOOR = 6;
++/** Elapsed clock: `7m54s` below one hour, `1h 07m` at or above (seconds
++ *  dropped). Pure — unit-tested without rendering. */
++export function formatElapsed(ms = 0) {
++    const totalSeconds = Math.max(0, Math.floor(ms / 1000));
++    if (totalSeconds >= 3600) {
++        const hours = Math.floor(totalSeconds / 3600);
++        const minutes = Math.floor((totalSeconds % 3600) / 60);
++        return `${hours}h ${String(minutes).padStart(2, '0')}m`;
++    }
++    const minutes = Math.floor(totalSeconds / 60);
++    const seconds = totalSeconds % 60;
++    return minutes > 0 ? `${minutes}m${seconds}s` : `${seconds}s`;
++}
++/** Total tokens of a subagent row (`tokens.total`, else input+output). */
++function totalTokensOf(row) {
++    return row.tokens?.total ?? ((row.tokens?.input ?? 0) + (row.tokens?.output ?? 0));
++}
++/** Token count as `<N>kt` (whole thousands), or null when zero — the header
++ *  omits the field instead of rendering `0kt`. Pure — unit-tested. */
++export function formatKt(total = 0) {
++    const kt = Math.round((Number(total) || 0) / 1000);
++    return kt > 0 ? `${kt}kt` : null;
++}
++/** One-cell status glyph; no leading space — the card owns exactly one
++ *  gutter (its paddingLeft), and the glyph→label gap is a single cell. */
++function statusGlyph(row) {
++    switch (row.status) {
++        case 'completed':
++            return { glyph: '●', color: 'success' };
++        case 'failed':
++        case 'cancelled':
++            return { glyph: '×', color: 'error' };
++        case 'starting':
++        case 'unknown':
++            return { glyph: '○', color: 'warning' };
++        default:
++            return { glyph: '◐', color: 'warning' };
++    }
+ }
+-/** Hard single-line clip by display width — a wrapped waterfall row would
+- * break the constant-height window. */
++/** Hard single-line clip by display width (a wrapped header row would break
++ *  the fixed two-row card height). */
+ function clipLine(text, maxWidth) {
+     if (maxWidth <= 1)
+         return '';
+@@ -48,114 +74,77 @@
+     }
+     return index < text.length ? `${text.slice(0, index)}…` : text;
+ }
+-// dsh-overrides 53: header width governance (subagent card shred). ink
+-// hardcodes flexShrink:1 in every ink-text style (Text.js
+-// memoizedStylesForWrap), so the header — a chain of bare Text fields in a
+-// row Box — shredded ALL fields to 1-2 char stubs under width pressure
+-// (live w60: `spawn task     u         tok   tools  ng`). Same defect class
+-// as the statusbar D5 ELLIPSIS-NOISE (patch 51 fitFieldParts in StatusLine),
+-// which never covered this path. The header now gets a cell budget: the
+-// description (the card's identity) clips to the leftover budget, while
+-// every metadata field renders WHOLE or drops WHOLE, right-to-left in the
+-// fixed order status → tools → tokens → duration → effort → model — the
+-// leftmost fields (model, duration) inform the most. Separators `·` are
+-// emitted only BETWEEN rendered fields, so no orphan dots survive a drop.
+-/** Separator cost between two rendered header fields: row gap(1) + `·`(1) + row gap(1). */
+-const HEADER_FIELD_GAP = 3;
+-/** Floor for the description while metadata is still being dropped: the
+- * prefix plus ~10 cells of identity text. Below this the metadata yields
+- * first (a field that costs `3 + width` cells must lose to the identity). */
+-function headerDescFloor() {
+-    return stringWidth(t('subagent-card-prefix')) + 10;
+-}
+-/** Total cells of a rendered metadata field list (fields + separators). */
+-function headerMetaCells(fields) {
++/** Cells of a rendered metadata list including its separators. */
++function metaCells(fields) {
+     let cells = 0;
+-    for (let index = 0; index < fields.length; index++) {
+-        if (index > 0)
+-            cells += HEADER_FIELD_GAP;
+-        cells += fields[index].cells;
+-    }
++    for (let index = 0; index < fields.length; index++)
++        cells += (index > 0 ? HEADER_SEP_CELLS : 0) + fields[index].cells;
+     return cells;
+ }
++/** Cells left for the label once the whole-or-dropped metadata is rendered. */
++function labelAvail(headerBudget, fields) {
++    return headerBudget - (fields.length > 0 ? HEADER_SEP_CELLS : 0) - metaCells(fields);
++}
+ /**
+- * Borderless, fixed-height activity card embedded directly in the transcript
+- * (Kimi Code visual language). Running: header + one-line current tool + a
+- * constant 3-row waterfall (each row hard-clipped to one terminal line so
+- * the card height never changes). Settled: folds to the header line alone
+- * (failure keeps one error line). The running glyph reuses the user's
+- * working-activity preset (`/activity`), so the indicator follows the same
+- * setting as the main spinner.
++ * Borderless, fixed-two-row activity card embedded directly in the
++ * transcript. Header: `label · done/total · duration · Nkt` (one status
++ * glyph first, no prefix word, no model/effort/tool-count noise). Second
++ * row: the current sub-task, else the last tool name, else a blank line —
++ * always present, so running and settled cards share the same height.
+  */
+-export function SubagentMessage({ subagent, addMargin, activityFrames, onClick }) {
++export function SubagentMessage({ subagent, addMargin, onClick }) {
+     const settled = subagent.status === 'completed' || subagent.status === 'failed' || subagent.status === 'cancelled';
+-    // 动画订阅仅限运行中的卡片：settled 后传 null 退出共享 clock（keepAlive
+-    // 归零 → interval 清除），否则历史里的每张完成卡片都以 120ms 永久驱动
+-    // React commit。viewportRef 必须挂到根节点——useTerminalViewport 初始
+-    // isVisible:true，ref 不挂就永远不修正（虚拟化滚出视口的卡片继续动画）。
+-    const [viewportRef, time] = useAnimationFrame(settled ? null : 120);
++    // The shared clock stays subscribed only while running: it re-renders the
++    // elapsed field once per tick. The hook also reports viewport visibility,
++    // so the ref must stay mounted on the root node.
++    const [viewportRef] = useAnimationFrame(settled ? null : 120);
+     const { columns } = useTerminalSize();
+-    const info = status(subagent);
++    const info = statusGlyph(subagent);
+     const [hovered, setHovered] = React.useState(false);
+     const clickable = onClick !== undefined;
+-    const elapsed = subagent.completedAt ? subagent.durationMs : Date.now() - subagent.startedAt;
+-    const lastRunning = [...subagent.toolCalls].reverse().find(tool => tool.status === 'running');
+-    const previousDone = lastRunning
+-        ? subagent.toolCalls[subagent.toolCalls.indexOf(lastRunning) - 1]
+-        : subagent.toolCalls[subagent.toolCalls.length - 1];
+-    const preset = React.useMemo(() => resolvePreset(activityFrames), [activityFrames]);
+-    const activity = settled ? [] : subagent.outputLines.slice(-WATERFALL_ROWS);
+-    const runningGlyph = preset.frames[Math.floor(time / preset.intervalMs) % preset.frames.length] ?? '·';
+-    const rowWidth = Math.max(20, (columns ?? 80) - WATERFALL_GUTTER);
+-    // dsh-overrides 53: budget for the header row. The card lives inside the
+-    // transcript: terminal width minus the timeline gutter slot (2 columns,
+-    // kept by both rail and scrollbar modes — reserving it also covers
+-    // 'hidden' by dropping a field two cells early instead of shredding) and
+-    // the card's own paddingLeft(2), minus the glyph and the glyph→desc gap.
+-    const headerGlyph = settled ? info.glyph : ` ${runningGlyph}`;
+-    const headerGlyphCells = stringWidth(headerGlyph);
+-    const headerBudget = Math.max(20, (columns ?? 80) - 2 - 2 - headerGlyphCells - 1);
+-    // Metadata fields in drop order (leftmost informs the most): model,
+-    // [effort], duration, tokens, tools, status.
++    const elapsed = subagent.completedAt
++        ? subagent.durationMs ?? subagent.completedAt - subagent.startedAt
++        : Date.now() - subagent.startedAt;
++    // Identity: the durable descriptor label, the spawn description FIFO, then
++    // the main-agent todo the subagent was spawned under.
++    const label = subagent.label || subagent.description || subagent.anchorTodo || '';
+     const metaFields = [];
+-    const pushMeta = (key, text, props) => {
+-        if (text === undefined || text === null || text === '')
+-            return;
+-        metaFields.push({ key, text, cells: stringWidth(String(text)), props });
+-    };
+-    pushMeta('model', subagent.model ?? subagent.provider ?? 'default', {});
+-    pushMeta('effort', subagent.effort, { dimColor: true });
+-    pushMeta('duration', duration(elapsed), { dimColor: true });
+-    pushMeta('tokens', tokens(subagent), { dimColor: true });
+-    pushMeta('tools', `${subagent.toolCalls.length} tools`, { dimColor: true });
+-    pushMeta('status', info.label, { color: info.color });
+-    // dsh-overrides 53: integer drop right-to-left while the description
+-    // floor does not fit; then the description absorbs the remaining squeeze
+-    // (clipped with `…`). Whole-or-dropped — never a mid-field stub.
+-    const descFull = `${t('subagent-card-prefix')}${subagent.description}`;
++    const progress = subagent.todoProgress;
++    if (progress !== undefined && progress.total > 0)
++        metaFields.push({ key: 'progress', text: `${progress.done}/${progress.total}`, cells: 0 });
++    metaFields.push({ key: 'duration', text: formatElapsed(elapsed), cells: 0 });
++    const kt = formatKt(totalTokensOf(subagent));
++    if (kt !== null)
++        metaFields.push({ key: 'kt', text: kt, cells: 0 });
++    for (const field of metaFields)
++        field.cells = stringWidth(field.text);
++    // dsh-overrides 82: width from the ACTUAL content (stringWidth), never
++    // `.length`. One gutter: paddingLeft(2) + glyph + single-cell gap.
++    const headerBudget = (columns ?? 80) - 2 - stringWidth(info.glyph) - 1;
++    const labelCells = stringWidth(label);
++    // Whole-or-dropped fields, right-to-left (kt → duration → progress): a
++    // field is never cut mid-way; a short label keeps its floor first.
+     let shownMeta = metaFields;
+-    while (shownMeta.length > 0 && headerDescFloor() + HEADER_FIELD_GAP + headerMetaCells(shownMeta) > headerBudget)
++    while (shownMeta.length > 0 && labelAvail(headerBudget, shownMeta) < Math.min(LABEL_FLOOR, labelCells))
+         shownMeta = shownMeta.slice(0, -1);
+-    // The desc→first-meta boundary costs a full separator (gap + `·` + gap),
+-    // like every meta→meta boundary.
+-    const descAvail = headerBudget - (shownMeta.length > 0 ? HEADER_FIELD_GAP : 0) - headerMetaCells(shownMeta);
+-    const shownDesc = stringWidth(descFull) <= descAvail ? descFull : clipLine(descFull, descAvail);
+-    // dsh-overrides 53: separators `·` live BETWEEN rendered fields only
+-    // (including the description→metadata boundary; no orphan dots).
+-    const headerMetaChildren = [];
+-    for (let index = 0; index < shownMeta.length; index++) {
+-        const part = shownMeta[index];
+-        headerMetaChildren.push(_jsx(Text, { dimColor: true, children: "·" }, `${subagent.agentId}-meta-sep-${part.key}`));
+-        headerMetaChildren.push(_jsx(Text, { ...part.props, wrap: "truncate", children: part.text }, `${subagent.agentId}-meta-${part.key}`));
++    const available = labelAvail(headerBudget, shownMeta);
++    const shownLabel = labelCells <= available ? label : clipLine(label, available);
++    const headerChildren = [
++        _jsx(Text, { color: hovered && clickable ? 'claude' : info.color, children: info.glyph }, 'glyph'),
++        _jsx(Text, { children: ' ' }, 'gap'),
++        _jsx(Text, { bold: true, wrap: "truncate", children: shownLabel }, 'label'),
++    ];
++    for (const field of shownMeta) {
++        headerChildren.push(_jsx(Text, { dimColor: true, children: HEADER_SEP }, `sep-${field.key}`));
++        headerChildren.push(_jsx(Text, { dimColor: true, wrap: "truncate", children: field.text }, `meta-${field.key}`));
+     }
+-    // 点击打开详情场景；hover 不刷整行背景（转录视觉保持安静），只把状态
+-    // glyph 提亮为品牌色作为可点指示。
+-    return _jsxs(Box, { flexDirection: "column", marginTop: addMargin ? 1 : 0, paddingLeft: 2, ref: viewportRef, onClick: onClick, onMouseEnter: clickable ? () => setHovered(true) : undefined, onMouseLeave: clickable ? () => setHovered(false) : undefined, children: [_jsxs(Box, { flexDirection: "row", gap: 1, children: [_jsx(Text, { color: hovered && clickable ? 'claude' : info.color, children: headerGlyph }), _jsx(Text, { bold: true, color: hovered && clickable ? 'claude' : undefined, wrap: "truncate", children: shownDesc }), ...headerMetaChildren] }), !settled && (lastRunning ?? previousDone) !== undefined && (_jsx(Text, { wrap: "truncate", children: lastRunning !== undefined ? (_jsxs(_Fragment, { children: [previousDone !== undefined && (_jsxs(_Fragment, { children: [_jsx(Text, { dimColor: true, children: '  · ' }), _jsx(Text, { color: "success", children: "✓" }), _jsx(Text, { color: toolNameColor(previousDone.name), children: previousDone.name }), _jsx(Text, { dimColor: true, children: ' · ' })] })), lastRunning.argsPreview === undefined && (_jsx(Text, { color: toolNameColor(lastRunning.name), children: lastRunning.name })), lastRunning.argsPreview !== undefined && (_jsxs(_Fragment, { children: [_jsx(Text, { color: toolNameColor(lastRunning.name), children: lastRunning.name }), _jsx(Text, { dimColor: true, children: ` (${clipLine(lastRunning.argsPreview.replace(/\s+/g, ' ').trim(), Math.max(10, rowWidth - lastRunning.name.length - 6))})` })] }))] })) : (previousDone !== undefined && (_jsxs(_Fragment, { children: [_jsx(Text, { dimColor: true, children: '  · ' }), _jsx(Text, { color: "success", children: "✓" }), _jsx(Text, { color: toolNameColor(previousDone.name), children: previousDone.name }), previousDone.argsPreview !== undefined && (_jsx(Text, { dimColor: true, children: ` (${clipLine(previousDone.argsPreview.replace(/\s+/g, ' ').trim(), Math.max(10, rowWidth - previousDone.name.length - 6))})` }))] }))) })), !settled && (activity.length > 0
+-        // dsh-overrides 53: the waterfall window renders only EXISTING
+-        // activity lines (max WATERFALL_ROWS — outputLines only appends, so
+-        // the window grows 1→3 as lines arrive and never shrinks back; a
+-        // silent agent no longer paints 3 empty `│` frames from the user's
+-        // 2026-09-20 screenshot — it paints one dim placeholder instead).
+-        ? Array.from({ length: Math.min(WATERFALL_ROWS, activity.length) }, (_, index) => (_jsx(Text, { dimColor: true, wrap: "truncate", children: `  │ ${clipLine(activity[index] ?? '', rowWidth)}` }, `${subagent.agentId}-wf-${index}`)))
+-        : [_jsx(Text, { dimColor: true, wrap: "truncate", children: '  │ …' }, `${subagent.agentId}-wf-empty`)]), settled && subagent.status === 'failed' && subagent.error && (_jsx(Text, { color: "error", wrap: "truncate", children: `  └ ${clipLine(subagent.error, rowWidth)}` }))] });
++    // Second row content: current sub-task → last tool name (no arguments) →
++    // blank. A blank line is a single space so ink still paints the row.
++    const lastTool = subagent.toolCalls[subagent.toolCalls.length - 1];
++    const currentTodo = subagent.currentTodo ?? null;
++    const secondLine = currentTodo !== null ? currentTodo : lastTool?.name ?? '';
++    const secondIsTool = currentTodo === null && lastTool !== undefined;
++    // Click opens the detail scene; hover only lifts the status glyph to the
++    // brand colour (the transcript stays quiet).
++    return _jsxs(Box, { flexDirection: "column", marginTop: addMargin ? 1 : 0, paddingLeft: 2, ref: viewportRef, onClick: onClick, onMouseEnter: clickable ? () => setHovered(true) : undefined, onMouseLeave: clickable ? () => setHovered(false) : undefined, children: [_jsx(Box, { flexDirection: "row", children: headerChildren }), _jsx(Text, { dimColor: secondIsTool, wrap: "truncate", children: secondLine || ' ' })] });
+ }

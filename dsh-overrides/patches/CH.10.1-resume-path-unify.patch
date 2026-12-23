@@ -1,0 +1,236 @@
+# Goal:      CH.10.1 — /resume находит непустую сессию: два корня.
+#            (A) ГЛАВНЫЙ — стейл-кэш derived.hasPrompt. session-index.json
+#            держал hasPrompt:false для лога 631 КБ, хотя файл ≫
+#            HEAD_WINDOW_BYTES(64К), значит по формуле digest.js
+#            (hasPrompt = prompt!==undefined || !head.whole) hasPrompt:true
+#            ГАРАНТИРОВАН. Пока revision совпадал, list.js переиспользовал
+#            запись целиком (стухший false) → view.js исключал сессию из
+#            eligible → «No resumable sessions». Фикс: не доверять физически
+#            невозможной записи (bytes>HEAD_WINDOW_BYTES и hasPrompt===false) —
+#            принудительно пере-деривировать.
+#            (B) ВТОРИЧНЫЙ — идентичность проекта только строковая: сессия под
+#            одним физическим путём проекта (`…/SysDev/Programms/X`) не видна
+#            из другого (`…/xeon-Programms/X`) или из подкаталога. Фикс:
+#            канонический id проекта (realpath → git worktree-root → строковая
+#            нормализация), применён в sessionCwdMatches + buildWorkspaceGroups +
+#            scopeSameProject; прежнее префиксное (subdirectory) правило
+#            сохранено как СУПЕРМНОЖЕСТВО.
+#            Симптом владельца: «пофикси чтобы у меня оба пути читались резюме»;
+#            «не могу приаттачиться к неверному адресу папки в которой пишет дсч».
+# Family:    CH.10
+# Status:    live
+# Files:     lib/types/dsh-adapter/sessions/list.js,
+#            lib/types/sessions/view.js, lib/types/dsh-adapter/channel.js,
+#            lib/types/screens/SessionBrowser.js
+# Marker:    DSH-RESUME-PATH-UNIFY
+# Evidence:  node --test tests/resume-path-unify.test.js → 10 pass / 0 fail
+#            (RED до фикса: 10 fail / 0 pass на pristine); покрыты оба корня:
+#            (A) фикстура-индекс hasPrompt:false при bytes≈70К → сессия видна;
+#            (B) фикстура 4 cwd. Спека
+#            .claude/handoff/20261103/SPEC-RESUME-PATH-UNIFY.md.
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-RESUME-PATH-UNIFY-20261103)
+
+--- a/lib/types/dsh-adapter/sessions/list.js
++++ b/lib/types/dsh-adapter/sessions/list.js
+@@ -19,7 +19,7 @@
+  * @module @deepseek-harness-tui/dsh-tui/sessions/list
+  */
+ import { basename } from 'node:path';
+-import { digestSession, recoverAppendedTitle, recoverSessionTitle, sessionTitleAnchor, } from './digest.js';
++import { digestSession, HEAD_WINDOW_BYTES, recoverAppendedTitle, recoverSessionTitle, sessionTitleAnchor, } from './digest.js';
+ import { fileFacts } from './frames.js';
+ import { classify, readHeader } from './header.js';
+ import { findSessionLogFile } from '../compat/sessionLog.js';
+@@ -140,7 +140,17 @@
+         if (cached?.derived !== undefined &&
+             token !== undefined &&
+             cached.derived.revision === token &&
+-            cached.derived.titleComplete) {
++            cached.derived.titleComplete &&
++            // DSH-RESUME-PATH-UNIFY: never trust an impossible cached fact. A
++            // log larger than the head window has a conversation in it BY
++            // CONSTRUCTION (digest.js: `hasPrompt = prompt !== undefined ||
++            // !head.whole`), so `hasPrompt === false` with `bytes >
++            // HEAD_WINDOW_BYTES` is stale — derived in the era when the log
++            // still fit one window. Reusing it drops a non-empty session from
++            // /resume ("No resumable sessions", the owner's bug). Force a
++            // re-derivation instead; the matching revision will re-cache the
++            // corrected facts.
++            !(cached.derived.hasPrompt === false && cached.derived.bytes > HEAD_WINDOW_BYTES)) {
+             derived = cached.derived;
+         }
+         else if (path !== undefined && token !== undefined) {
+--- a/lib/types/sessions/view.js
++++ b/lib/types/sessions/view.js
+@@ -1,3 +1,90 @@
++// DSH-RESUME-PATH-UNIFY (dsh-overrides, TG-DSH-RESUME-PATH-UNIFY-20261103):
++// identity of a "project" for /resume. The historical rule compared recorded
++// and live cwds by STRING (exact, plus a prefix rule that folded subdirectories
++// in). That never unified the SAME project reachable through two physical
++// paths — the owner keeps two real copies (`…/SysDev/Programms/X` and
++// `…/xeon-Programms/X`), so a session recorded under one was invisible from
++// the other. The canonical id now resolves symlinks/`..` (realpath) and, when
++// a git worktree encloses the directory, uses its root (the workspace a coding
++// agent operates on — same shape as utils/workspaceRoot.js). Fallback is the
++// old string normalization so a vanished directory never throws.
++import { existsSync, realpathSync } from 'node:fs';
++import { homedir } from 'node:os';
++import { dirname, join, resolve } from 'node:path';
++/** Canonical-id cache keyed by the raw cwd string. */
++const CANONICAL_ID_CACHE = new Map();
++const CANONICAL_ID_CACHE_MAX = 4096;
++/** Nearest ancestor of `start` (itself included) holding a `.git` entry. */
++function worktreeRootOf(start) {
++    let dir = resolve(start);
++    const home = homedir();
++    for (;;) {
++        // A ~/.git (dotfiles repo) must not promote all of $HOME to one
++        // workspace; a worktree above $HOME is never a sensible session root.
++        if (dir === home)
++            return undefined;
++        if (existsSync(join(dir, '.git')))
++            return dir;
++        const parent = dirname(dir);
++        if (parent === dir)
++            return undefined;
++        dir = parent;
++    }
++}
++/**
++ * Canonical project id for a cwd: realpath first (symlinks / `..` resolved),
++ * then the nearest enclosing git worktree root, else the realpath itself.
++ * Best-effort: resolution failure (vanished dir, EACCES) falls back to the
++ * string-normalized input — the caller must never see a throw. Cached by the
++ * raw cwd string.
++ */
++export function canonicalProjectId(cwd) {
++    if (typeof cwd !== 'string' || cwd === '')
++        return '';
++    const cached = CANONICAL_ID_CACHE.get(cwd);
++    if (cached !== undefined)
++        return cached;
++    let resolved = cwd;
++    try {
++        resolved = realpathSync(cwd);
++    }
++    catch {
++        // Directory gone or unreadable — keep the raw path for the string fallback.
++    }
++    const root = worktreeRootOf(resolved) ?? resolved;
++    let id;
++    try {
++        id = normalizeWorkspaceCwd(realpathSync(root));
++    }
++    catch {
++        id = normalizeWorkspaceCwd(root);
++    }
++    if (CANONICAL_ID_CACHE.size >= CANONICAL_ID_CACHE_MAX)
++        CANONICAL_ID_CACHE.clear();
++    CANONICAL_ID_CACHE.set(cwd, id);
++    return id;
++}
++/**
++ * Whether two cwds denote the same project: equal canonical ids, OR the legacy
++ * prefix rule (subdirectory = same project), kept as a SUPER-SET so
++ * pre-upgrade subdirectory sessions stay visible. Container boundaries (home,
++ * drive/share roots) are handled where they already were, in the adapter's
++ * `sessionCwdMatches`.
++ */
++export function sameProjectCwd(a, b, caseInsensitive = process.platform === 'win32') {
++    const na = normalizeWorkspaceCwd(a ?? '');
++    const nb = normalizeWorkspaceCwd(b ?? '');
++    if (na === '' || nb === '')
++        return false;
++    const fold = (s) => (caseInsensitive ? s.toLowerCase() : s);
++    if (fold(na) === fold(nb))
++        return true;
++    if (fold(na).startsWith(`${fold(nb)}/`) || fold(nb).startsWith(`${fold(na)}/`))
++        return true;
++    const ca = canonicalProjectId(a);
++    const cb = canonicalProjectId(b);
++    return ca !== '' && ca === cb;
++}
+ /** The browser's default view: this project, conversations only. */
+ export const DEFAULT_FILTERS = {
+     query: '',
+@@ -53,7 +140,13 @@
+     for (const session of conversations) {
+         if (currentIds.has(session.id))
+             continue;
+-        const key = normalizeWorkspaceCwd(session.cwd);
++        // DSH-RESUME-PATH-UNIFY: key foreign sessions by canonical PROJECT id,
++        // not the raw string, so the same project reached through two physical
++        // paths (SysDev ↔ xeon-Programms) collapses to ONE group instead of
++        // two BonChat_parser entries. Sibling projects keep separate keys
++        // (different realpaths / different worktree roots) — no merging through
++        // a common ancestor.
++        const key = canonicalProjectId(session.cwd) || normalizeWorkspaceCwd(session.cwd);
+         const existing = foreign.get(key);
+         if (existing === undefined) {
+             foreign.set(key, { cwd: session.cwd, count: 1, updatedAt: session.updatedAt });
+@@ -200,9 +293,13 @@
+             emit(session);
+     }
+     ordered.sort((left, right) => right.updatedAt - left.updatedAt);
++    // DSH-RESUME-PATH-UNIFY: the rail bucket for a foreign session is the
++    // canonical project id, matching buildWorkspaceGroups so the "all" view
++    // and the directory menu never disagree about which sessions share a
++    // project.
+     const projectKey = (session) => context.sameProject(context.cwd, session.cwd)
+         ? 'current'
+-        : `cwd:${normalizeWorkspaceCwd(session.cwd) || '<unknown>'}`;
++        : `cwd:${canonicalProjectId(session.cwd) || normalizeWorkspaceCwd(session.cwd) || '<unknown>'}`;
+     const projectDisplay = new Map();
+     const projectCounts = new Map();
+     if (filters.allProjects) {
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -39,6 +39,9 @@
+ import { AGENT_VIEW_STATUS_ORDER, agentViewHasTurns, agentViewLivePreview, agentViewStatusOf, foldAgentViewEvents, oneLine, sessionTitleFallback, } from './agent-view.js';
+ import { writeActivityFrames } from '../activityPrefs.js';
+ import { isPathLikeQuery, rankFileCandidates } from '../utils/fileSuggestions.js';
++// DSH-RESUME-PATH-UNIFY: single canonical project-id source shared with the
++// session browser (sessions/view.js) so /resume and its workspace menu agree.
++import { sameProjectCwd } from '../sessions/view.js';
+ import { readEffortPref, writeEffortPref } from '../effortPrefs.js';
+ import { readModelPref, writeModelPref } from '../modelPrefs.js';
+ import { explicitModelRoute, recordedModelRoute, resolveModelRoute, validateModelRoute } from '../modelRoute.js';
+@@ -8002,6 +8005,14 @@
+         /^\/\/\?\/unc\/[^/]+\/[^/]+$/i.test(path); // extended UNC root: //?/UNC/server/share
+     if (isContainer(cwd) || isContainer(recorded))
+         return recorded === cwd;
++    // DSH-RESUME-PATH-UNIFY (TG-DSH-RESUME-PATH-UNIFY-20261103): identity of a
++    // project is its CANONICAL id (realpath → git worktree root → string), not
++    // just the recorded string. The owner keeps the same project under two real
++    // paths (`…/SysDev/Programms/X` and `…/xeon-Programms/X`); a session
++    // recorded under one must be visible from the other. The legacy prefix rule
++    // stays as a SUPER-SET so pre-upgrade subdirectory sessions never vanish.
++    if (sameProjectCwd(stateCwd, headerCwd, caseInsensitive))
++        return true;
+     return (recorded === cwd ||
+         // Pre-upgrade subdirectory session of this workspace.
+         recorded.startsWith(`${cwd}/`) ||
+--- a/lib/types/screens/SessionBrowser.js
++++ b/lib/types/screens/SessionBrowser.js
+@@ -12,7 +12,7 @@
+ import { formatProject, projectName, spreadRow, tailWidth, truncateWidth } from '../sessions/format.js';
+ import { stringWidth } from '../ink/stringWidth.js';
+ import { TICK, MULTIPLICATION_X } from '../cc/figures.js';
+-import { anchorTop, buildView, buildWorkspaceGroups, DEFAULT_FILTERS, moveSelection, normalizeWorkspaceCwd, seekSelectable, sessionAt, windowEnd, } from '../sessions/view.js';
++import { anchorTop, buildView, buildWorkspaceGroups, canonicalProjectId, DEFAULT_FILTERS, moveSelection, normalizeWorkspaceCwd, seekSelectable, sessionAt, windowEnd, } from '../sessions/view.js';
+ import { t } from '../i18n.js';
+ import { readSessionPins, setSessionPinned } from '../sessionPins.js';
+ /**
+@@ -256,7 +256,10 @@
+     const scopeCwd = selectedWorkspace?.cwd ?? channel.cwd;
+     const scopeSameProject = React.useMemo(() => selectedWorkspace?.current !== false
+         ? sameProject
+-        : (left, right) => normalizeWorkspaceCwd(left) === normalizeWorkspaceCwd(right), [selectedWorkspace?.id, selectedWorkspace?.current, sameProject]);
++        // DSH-RESUME-PATH-UNIFY: a selected foreign workspace keeps every
++        // session of the SAME project — via canonical id, not exact string —
++        // so selecting a BonChat group surfaces its other physical path too.
++        : (left, right) => canonicalProjectId(left) === canonicalProjectId(right), [selectedWorkspace?.id, selectedWorkspace?.current, sameProject]);
+     const view = React.useMemo(() => buildView(sessions, filters, {
+         cwd: scopeCwd,
+         branch: channel.gitBranch,

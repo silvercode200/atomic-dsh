@@ -1,0 +1,1030 @@
+# Goal:      контраст тем на практике: живой текст берёт цвет из темы, фон —
+#            из палитры; флор контраста учитывает светлые темы; preview и live
+#            читают одну и ту же (floored) палитру.
+# Family:    TH.07
+# Status:    live
+# Files:     lib/types/themeContrast.js (new),
+#            lib/types/theme.js,
+#            lib/types/customTheme.js,
+#            lib/types/components/design-system/ThemedText.js,
+#            lib/types/cc/markdown.js,
+#            lib/types/components/ThemePreview.js,
+#            lib/types/components/powerlinePalette.js,
+#            lib/types/components/PromptEditor.js,
+#            lib/types/screens/StatusLine.js
+# Evidence:  TG-DSH-THEME-CONTRAST-20261101;
+#            render-аудит 54 темы × (compact preview, fullscreen preview, live
+#            transcript) → ANSI→fg/bg→WCAG: было FAIL=322 (970 runs с
+#            terminal-default fg), стало FAIL=0 (0 default-fg). Рендер
+#            ink.renderSync на p102-стеке, темы из dsh-overrides/themes/generated.
+#            Светлые темы до: live 1.33–2.9:1 (latte/rose-pine-dawn/solarized-
+#            light/tokyonight-day/zenwritten-light), preview Send-чип 1.31–1.63.
+#            Whole-palette sweep (TEXT_CONTRAST_FLOORS): 2597 проверок,
+#            4 ниже флора 5.0 — solarized-dark/tokyonight-day inactive
+#            4.75/4.52: упёрлись в собственный primary ink (AA 4.5 пройден);
+#            остальные 2593 ok. Send-чип после: min 3.0 на всех темах.
+# Upstream:  not-applicable
+# Added:     2026-11-01 (TG-DSH-THEME-CONTRAST-20261101)
+# Re-anchor: 2026-11-07 (TG-DSH-FOLLOWER-REGEN-20261107). Контекст-реген
+#            патча-последователя TH.05.1. Патч был авторен под
+#            partial-TH.05.1 дерево (TH.05.1 тогда лежал в live только
+#            ханком 1; хунки 2-10 дропались, маскировались
+#            маркер-логикой apply-скрипта). После фикса TH.05.1 (коммит
+#            5987ceb) ханк 3 (customTheme.js) дропается сырым
+#            `patch -p1` полного стека (.rej). Реген контекстов с
+#            сохранением контента: контекст-строки и @@ -заголовки
+#            хунков обновлены (старый @@ -248,12 → новый @@ -276,14
+#            +283,21), ханк перегенерирован в стандартной 3/3 -U3
+#            форме (GNU patch 2.7.6: ханк с пре-контекстом длиннее
+#            пост- применяется с fuzz = npre-npost, дефолт --fuzz 2).
+#            DEVIATION (2 пары строк, документировано): строка `return
+#            restoreShimmerFirmware({ ...base, ...spec.colors },
+#            base);` после фикса TH.05.1 не существует в дереве —
+#            TH.05.1 заменил её на `const merged =
+#            restoreShimmerFirmware(...); return
+#            applySaturationToPalette(merged, saturation);`. Пара
+#            минус/плюс ханка ребазирована на эту форму:
+#            floorThemeTextColors оборачивает saturation-merged палитру
+#            (floor-last; консьюмер по-прежнему видит floored-цвета,
+#            контракт патча сохранён). Остальные +/- строки байт-в-байт
+#            неизменны (multiset-инвариант: ровно эти 2 пары).
+#            Верификация: raw fresh-apply стека 134 = 0 failed 0 .rej;
+#            test-series-apply.sh OK; patch-stack-lint FAIL:0;
+#            смоуки 13/13 + 17/17, 0 fail. Live-профиль не трогался;
+#            маркеры, нумерация, PATCH-SERIES (134 записи) не менялись.
+
+# 102-theme-contrast-surfaces (TH.07.1) (TG-DSH-THEME-CONTRAST-20261101)
+# Симптом владельца: тема со светлым (белым) фоном — в /theme-превью
+# контрастный текст, а в приложении тот же цвет, что фон (белое на белом).
+# Вторая такая бага → проверять реальный рендер, а не наличие ключей.
+#
+# Root cause (по коду и ANSI-дампу рендера):
+#  1. Живой текст без явного цвета наследовал ТЕРМИНАЛЬНЫЙ default fg:
+#     ThemedText: resolvedColor=undefined; cc/markdown: renderText/
+#     renderParagraph/renderEscape/renderImage возвращали сырой текст, а
+#     unhighlighted code-fence — сырое тело. Превью всегда красит
+#     palette.text. На тёмном терминале со светлой themed-поверхностью
+#     получается белое на белом; дамп: assistant body без SGR fg, ●/inline-code
+#     — цветные. Терминальный fg принадлежит терминальному фону, не фону TUI.
+#  2. Флор контраста (TH.04) брал фон `theme.appBackground ?? #000000`.
+#     У built-in light appBackground '' и у всех 50 файловых тем ключ
+#     ОТСУТСТВОВАЛ (генератор тем его не писал) → на светлом фоне inactive
+#     (#acb0be на #eff1f5 = 1.9:1) не поднимался вовсе.
+#  3. isLightThemeActive (theme.js) парсил только rgb() → hex-цвета файловых
+#     тем классифицировались как dark; light-only ветки (card-fill base,
+#     input-border hues) шли по тёмному пути на светлой поверхности.
+#  4. Превью и live расходились по токенам: inline-code (syntaxString vs live
+#     permission), user-row (заливка userMessageBackground vs live bold
+#     briefLabelYou без заливки). Send-чип с ОБЕИХ сторон был promptBorder +
+#     жёсткий inverseText — на светлых темах near-white на светло-синем
+#     (1.3–1.6:1), т.е. контрастная ошибка, а не расхождение токена.
+#     diffAddedWord/diffRemovedWord мерялись против appBackground, хотя
+#     рисуются на diffAddedDimmed/diffRemovedDimmed.
+#
+# Фикс:
+#  • themeContrast.js (new): общий parse/luminance/ratio, effectiveThemeBackground
+#    (appBackground → иначе полярность по ink: светлый фон для тёмного текста,
+#    documented #F6F3ED / #000000), paintsAppSurface (есть ли реально
+#    закрашенная тема-поверхность), ensureContrast (бинарный поиск минимального
+#    смешивания к text), TEXT_CONTRAST_FLOORS + floorThemeTextColors.
+#  • ThemedText: неокрашенный Text → theme.text ТОЛЬКО когда тема закрашивает
+#    поверхность (appBackground); иначе — наследование (ink) или терминальный
+#    default. Вложенный неокрашенный Text наследует ink ближайшего ThemedText
+#    через контекст (не перекрывает color="inverseText" на заливке).
+#    flooredInactive — против фактического фона, и только на закрашенной
+#    поверхности.
+#  • customTheme.buildTheme И built-in палитры (theme.js) проходят флор ДО
+#    выдачи потребителям — preview (сырые значения) и live (ThemeProvider)
+#    получают один и тот же цвет. Флорятся вторичный текст (4.5–5.0) и
+#    accent-as-text роли (3.0 — порог WCAG UI и критерий брифа). diff-слова
+#    флорятся против своих заливок. Основной ink `text` не трогается.
+#  • customTheme.parseCustomTheme: appBackground '' — легальное значение
+#    "не красить" (контракт built-in тем), а не invalid color. Иначе каждая
+#    тёмная файловая тема писала warning в stderr при загрузке.
+#  • cc/markdown.js: paintBodyText — каждый plain-span тела, escape, image,
+#    hr и unhighlighted code-fence красятся theme.text (поспаново: chalk
+#    `[39m` закрывает внешний цвет на первом вложенном спане). Trailing
+#    newlines снимаются ДО покраски (ANSI-reset после них ломал strip).
+#  • ThemePreview: inline-code = permission, user-row = bold briefLabelYou без
+#    заливки; Send-чип — bg promptBorder (как live EditorButton), fg по
+#    контрасту на СВОЕЙ заливке. Live EditorButton (PromptEditor) красит
+#    primary-пилюлю тем же per-fill резолвером вместо жёсткого inverseText;
+#    каждый filled powerline-сегмент — так же на своей заливке.
+#  • powerlineForeground: если ни одна роль палитры не даёт 3:1 на заливке
+#    (mid-tone promptBorder), берётся более читаемый из #FFFFFF/#000000 —
+#    иначе Send-чип и powerline-сегмент на тёмной теме падали до 2.2:1.
+#  • StatusLine: model/cwd/git/timer — тот же per-fill резолвер, что у ctx.
+#  • theme.js: isLightThemeActive принимает #rgb/#rrggbb(#alpha) и rgb();
+#    built-in light literals, не проходившие 3:1 на #F6F3ED (promptBorder,
+#    subtle, inactive, syntaxPunctuation, warning, bashBorder, autoAccept,
+#    merged), подняты в той же гамме; флор применяется и к built-in.
+#
+# Инварианты: unparsable (ansi:, ansi256(), '') проходят без изменений;
+# ширина/структура строк не меняются (trailing-newline strip сохранён);
+# флор идемпотентен (уже проходящий цвет возвращается как есть); memoized per
+# theme object.
+
+--- a/lib/types/theme.js
++++ b/lib/types/theme.js
+@@ -15,6 +15,7 @@
+  * time `auto` is selected and pushes the result through setAutoThemeBase(),
+  * so getTheme('auto') always serves the currently detected palette.
+  */
++import { floorThemeTextColors } from './themeContrast.js';
+ /** The built-in theme names, in display order. */
+ export const THEME_NAMES = ['dark', 'dark-ansi', 'light'];
+ /**
+@@ -54,7 +55,7 @@
+  * (#27478C–#ABC2EC); neutrals are warm (derived from #F6F3ED/#343945) so
+  * the palette reads calm rather than cyber-hard on a dark terminal.
+  */
+-const darkTheme = {
++const darkThemeBase = {
+     autoAccept: rgb('#B3A0D4'), // Soft violet
+     bashBorder: rgb('#D194AE'), // Mist rose
+     claude: rgb('#7DA1DE'), // Accent Soft — mist brand blue
+@@ -165,9 +166,11 @@
+  * on the warm off-white family (background #F6F3ED, surface #EEE5D2,
+  * surface-alt #E4D9E5).
+  */
+-const lightTheme = {
+-    autoAccept: rgb('#9B86B8'), // Muted violet (from surface-alt pink-mist)
+-    bashBorder: rgb('#C07A93'), // Muted rose (from surface-alt pink-mist)
++const lightThemeBase = {
++    // dsh-overrides TH.07.1: 2.92:1 on #F6F3ED — lifted to 3.65:1 (same hue).
++    autoAccept: rgb('#8A75A8'), // Muted violet (from surface-alt pink-mist)
++    // dsh-overrides TH.07.1: 2.94:1 on #F6F3ED — lifted to 3.59:1.
++    bashBorder: rgb('#B06B85'), // Muted rose (from surface-alt pink-mist)
+     claude: rgb('#3F6CC4'), // Primary Blue — brand
+     toolNameMutate: rgb('#8A6A00'), // deep gold - Edit/Write (warm accent)
+     toolNameExec: rgb('#0F7A8A'), // deep cyan - Bash/exec tools
+@@ -178,20 +181,30 @@
+     permissionShimmer: rgb('#5E88CC'),
+     planMode: rgb('#4E9675'), // Sage green
+     ide: rgb('#5E88CC'), // Accent Blue
+-    promptBorder: rgb('#ABC2EC'), // Border Blue
++    // dsh-overrides TH.07.1: #ABC2EC was 1.63:1 on the #F6F3ED surface —
++    // below the 3:1 WCAG non-text (UI boundary) minimum. Same border-blue
++    // family, three times darker, 3.25:1.
++    promptBorder: rgb('#6B86C4'), // Border Blue (contrast-safe on light)
+     promptBorderShimmer: rgb('#7DA1DE'), // Accent Soft
+     text: rgb('#343945'), // Ink
+     inverseText: rgb('#F6F3ED'), // Warm off-white (on colored fills)
+-    inactive: rgb('#8991A0'), // Text-muted — feeds dimColor
++    // dsh-overrides TH.07.1: #8991A0 was 2.86:1 on #F6F3ED (below AA, and
++    // the preview shows the raw palette). #5F6970 keeps the muted blue-grey
++    // at 5.07:1 so the render-time dim floor leaves it untouched.
++    inactive: rgb('#5F6970'), // Text-muted — feeds dimColor
+     inactiveShimmer: rgb('#626978'), // Text-secondary
+-    subtle: rgb('#A6ADBA'), // Lower contrast than inactive
++    // dsh-overrides TH.07.1: #A6ADBA was 2.04:1 on #F6F3ED (code-fence
++    // labels, secondary copy). #7E8796 = 3.27:1, still dimmer than inactive.
++    subtle: rgb('#7E8796'), // Lower contrast than inactive
+     suggestion: rgb('#3F6CC4'), // Primary Blue — focus/selection
+     remember: rgb('#27478C'), // Deep Outline — picker titles
+     background: rgb('#3F6CC4'), // Primary Blue — badge fill
+     success: rgb('#4E9675'),
+     error: rgb('#C65D6B'), // Muted rose-red
+-    warning: rgb('#C08A3E'), // Muted amber
+-    merged: rgb('#9B86B8'), // Muted violet (matches autoAccept)
++    // dsh-overrides TH.07.1: 2.73:1 on #F6F3ED — lifted to 3.16:1.
++    warning: rgb('#B37F33'), // Muted amber
++    // dsh-overrides TH.07.1: 2.92:1 on #F6F3ED — lifted to 3.65:1 (matches autoAccept).
++    merged: rgb('#8A75A8'), // Muted violet (matches autoAccept)
+     warningShimmer: rgb('#D0A050'),
+     diffAdded: rgb('#DCEBDD'),
+     diffRemoved: rgb('#F2DEDE'),
+@@ -218,7 +231,8 @@
+     syntaxType: rgb('#7E55A4'), // softened violet
+     syntaxVariable: rgb('#343945'),
+     syntaxOperator: rgb('#5B6672'),
+-    syntaxPunctuation: rgb('#9AA0A8'),
++    // dsh-overrides TH.07.1: #9AA0A8 was 2.38:1 on #F6F3ED; #767E88 = 3.71:1.
++    syntaxPunctuation: rgb('#767E88'),
+     syntaxConstant: rgb('#A84472'), // muted rose accent
+     red_FOR_SUBAGENTS_ONLY: rgb('#BE5A52'),
+     blue_FOR_SUBAGENTS_ONLY: rgb('#3F6CC4'),
+@@ -276,7 +290,7 @@
+  * `getTheme` resolves static themes through the resolver registered by
+  * ThemeProvider, then consults the optional runtime resolver.
+  */
+-const darkAnsiTheme = {
++const darkAnsiThemeBase = {
+     autoAccept: 'ansi:magentaBright',
+     bashBorder: 'ansi:magentaBright',
+     claude: 'ansi:blueBright',
+@@ -378,6 +392,14 @@
+     subagentStatusCompleted: 'ansi:greenBright',
+     subagentStatusFailed: 'ansi:redBright',
+ };
++// dsh-overrides TH.07.1: floor the built-in palettes too. getTheme returns
++// these objects directly, so without this the contrast floors only reached
++// user/file themes (customTheme.buildTheme). effectiveThemeBackground infers
++// the surface from the ink polarity for built-ins, which intentionally keep
++// appBackground '' ("no paint"): the terminal owns the background there.
++const darkTheme = floorThemeTextColors(darkThemeBase);
++const lightTheme = floorThemeTextColors(lightThemeBase);
++const darkAnsiTheme = floorThemeTextColors(darkAnsiThemeBase);
+ /**
+  * Resolve a theme name to its concrete color palette.
+  * @param themeName - The theme to resolve (built-in, `auto`, or user theme
+@@ -433,14 +455,42 @@
+         return false;
+     // 自定义或运行时主题：按文本墨色亮度判定——浅底配深墨（ink）、深底配亮墨。
+     // 调色板的 background 字段是徽标填充色而非终端背景，不能作判据。
+-    const ink = theme.text;
+-    const rgb = /^rgb\((\d+),(\d+),(\d+)\)$/.exec(ink);
+-    if (rgb === null)
++    // dsh-overrides TH.07.1: file themes store colors as #hex, so the old
++    // rgb()-only regex misclassified every one of them as dark and light-only
++    // styling (card-fill base, input-border hues) took the dark branch on a
++    // light surface. Accept #rgb/#rrggbb(#alpha) and rgb(r,g,b); an
++    // unparsable value (ansi:*) keeps the historical dark answer.
++    const rgb = parseThemeTextColor(theme.text);
++    if (rgb === undefined)
+         return false;
+-    const [r, g, b] = [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
++    const [r, g, b] = rgb;
+     return 0.299 * r + 0.587 * g + 0.114 * b < 140;
+ }
+ /**
++ * dsh-overrides TH.07.1: parse the ink color in every form a palette may
++ * carry (built-ins use rgb(), file themes use #hex). Kept local so theme.js
++ * stays free of imports from the render layer.
++ * @param value - Palette text value.
++ * @returns RGB triple, or undefined when the form is not an RGB color.
++ */
++function parseThemeTextColor(value) {
++    if (typeof value !== 'string') {
++        return undefined;
++    }
++    let m = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(value.trim());
++    if (m !== null) {
++        const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
++        return r > 255 || g > 255 || b > 255 ? undefined : [r, g, b];
++    }
++    m = /^#(?:([0-9a-fA-F]{3})|([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?)$/.exec(value.trim());
++    if (m === null) {
++        return undefined;
++    }
++    const hex = m[1] !== undefined ? m[1].replace(/./g, (c) => c + c) : m[2];
++    const n = parseInt(hex, 16);
++    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
++}
++/**
+  * Register the custom-theme resolver. Called once by ThemeProvider; the
+  * resolver must return `undefined` for names it does not know so getTheme
+  * falls back to `dark`.
+
+--- a/lib/types/customTheme.js
++++ b/lib/types/customTheme.js
+@@ -22,6 +22,7 @@
+ import { readdirSync, readFileSync } from 'node:fs';
+ import { join } from 'node:path';
+ import { getTheme, AUTO_THEME_NAME } from './theme.js';
++import { floorThemeTextColors } from './themeContrast.js';
+ import { DATA_DIR } from './utils/paths.js';
+ /** The base palettes a user theme may overlay. */
+ export const THEME_BASE_NAMES = ['light', 'dark', 'dark-ansi'];
+@@ -165,7 +166,13 @@
+             warn(`theme "${fileName}": unknown color key "${key}" skipped`);
+             continue;
+         }
+-        if (!isValidThemeColor(value)) {
++        // appBackground '' is the contract's "no paint" value (built-in
++        // palettes use it, and dark file themes now leave the terminal
++        // background in place). It is meaningful here, not a malformed
++        // colour: keep it instead of warning on every load. Other keys still
++        // require a real colour.
++        const noPaint = key === 'appBackground' && value === '';
++        if (!noPaint && !isValidThemeColor(value)) {
+             warn(`theme "${fileName}": invalid color value for "${key}" (want #rgb/#rrggbb/#rrggbbaa, rgb(r,g,b), ansi256(n) or ansi:name); skipped`);
+             continue;
+         }
+@@ -276,14 +283,21 @@
+ }
+ /**
+  * Overlay a spec's overrides onto its base palette.
++ *
++ * dsh-overrides TH.07.1: the merged palette passes through the secondary-text
++ * contrast floor against its own background before it is handed to any
++ * consumer. Both the /theme preview (raw palette values, dsh-overrides 64)
++ * and the live ThemeProvider read this same buildTheme() result, so flooring
++ * here keeps preview and live identical instead of only fixing the render
++ * path. Primary ink, accents and brand roles keep the theme's exact values.
+  * @param spec - Validated theme spec.
+  * @param saturation - Optional saturation mode ('muted'|'moderate'|'vivid').
+  * @returns The full concrete palette.
+  */
+ export function buildTheme(spec, saturation) {
+     const base = getTheme(spec.base);
+     const merged = restoreShimmerFirmware({ ...base, ...spec.colors }, base);
+-    return applySaturationToPalette(merged, saturation);
++    return floorThemeTextColors(applySaturationToPalette(merged, saturation));
+ }
+ /**
+  * Resolve a user theme name to its full palette, cached after first load.
+
+--- a/lib/types/components/design-system/ThemedText.js
++++ b/lib/types/components/design-system/ThemedText.js
+@@ -2,6 +2,7 @@
+ import React from 'react';
+ import Text from '../../ink/components/Text.js';
+ import { getTheme } from '../../theme.js';
++import { ensureContrast, effectiveThemeBackground, paintsAppSurface } from '../../themeContrast.js';
+ import { useTheme } from './ThemeProvider.js';
+ /**
+  * Colors uncolored ThemedText in the subtree. Precedence: explicit `color` >
+@@ -9,6 +10,14 @@
+  * set it to `text` on hover).
+  */
+ export const TextHoverColorContext = React.createContext(undefined);
++/**
++ * The resolved ink of the nearest ThemedText ancestor. Ink's Text inherits
++ * the colour of its parent Text; an uncolored child that re-emits
++ * `theme.text` unconditionally would override that inheritance (a light
++ * badge fill with `color="inverseText"` would get dark body ink in its
++ * nested spans). This context restores ink's inheritance for ThemedText.
++ */
++const AppTextColorContext = React.createContext(undefined);
+ // DSH-P74-DIM-CONTRAST-FLOOR: theme.inactive is a COLOR (resolved here),
+ // not SGR-2 dim — every dimColor:true consumer (CommandSuggestions' unselected
+ // slash-menu rows) and every explicit color="inactive" consumer (Settings
+@@ -24,88 +33,30 @@
+ // object (colors are render-invariant, the search runs once per theme).
+ const INACTIVE_CONTRAST_FLOOR = 5.0;
+ const inactiveFloorCache = new WeakMap();
+-/** Parse #rgb/#rrggbb/#rrggbbaa (alpha ignored) or rgb(r,g,b) into [r,g,b]. */
+-function parseThemeColor(value) {
+-    if (typeof value !== 'string') {
+-        return undefined;
+-    }
+-    let m = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(value);
+-    if (m !== null) {
+-        const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+-        return r > 255 || g > 255 || b > 255 ? undefined : [r, g, b];
+-    }
+-    m = /^#(?:([0-9a-fA-F]{3})|([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?)$/.exec(value);
+-    if (m === null) {
+-        return undefined;
+-    }
+-    const hex = m[1] !== undefined ? m[1].replace(/./g, (c) => c + c) : m[2];
+-    const n = parseInt(hex, 16);
+-    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+-}
+-/** WCAG relative luminance of an [r,g,b] triple. */
+-function wcagLuminance([r, g, b]) {
+-    const lin = (c) => {
+-        const s = c / 255;
+-        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+-    };
+-    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+-}
+-/** WCAG contrast ratio between two [r,g,b] triples. */
+-function contrastRatio(a, b) {
+-    const la = wcagLuminance(a), lb = wcagLuminance(b);
+-    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+-}
+ /**
+- * theme.inactive lifted to at least INACTIVE_CONTRAST_FLOOR against the app
+- * background (defaults to #000000 when the theme carries no parsable
+- * appBackground). Already-readable palettes return their inactive unchanged;
+- * when even theme.text cannot reach the floor, text is the best the palette
+- * can do; otherwise a 24-iteration binary search finds the smallest blend
+- * toward text that clears it. Light themes work the same way — text is dark
+- * there, so the blend darkens toward readable ink. Unparsable values
+- * (ansi:, ansi256(), '') pass through as-is.
++ * theme.inactive lifted to at least INACTIVE_CONTRAST_FLOOR against the
++ * EFFECTIVE app background — theme.appBackground when it parses, otherwise
++ * the palette's documented fallback (warm off-white for light palettes,
++ * #000000 for dark). dsh-overrides TH.07.1: the old fallback was a hardcoded
++ * black, so light palettes (built-in `light` leaves appBackground empty and
++ * every generated file theme omitted it) never lifted their dim text and the
++ * floor was a no-op on exactly the surfaces that needed it. Already-readable
++ * palettes return their inactive unchanged; unparsable values (ansi:,
++ * ansi256(), '') pass through as-is; memoized per theme object.
+  */
+ function flooredInactive(theme) {
+     const inc = theme.inactive;
+-    if (typeof inc !== 'string') {
++    // No painted surface: the terminal background is unknown, so the
++    // palette's own inactive is the best answer (built-in palettes keep
++    // appBackground '' by design). Floors apply where the app paints.
++    if (typeof inc !== 'string' || !paintsAppSurface(theme)) {
+         return inc;
+     }
+     const cached = inactiveFloorCache.get(theme);
+     if (cached !== undefined) {
+         return cached;
+     }
+-    let result = inc;
+-    const incRgb = parseThemeColor(inc);
+-    if (incRgb !== undefined) {
+-        const bg = parseThemeColor(theme.appBackground) ?? [0, 0, 0];
+-        const tgt = parseThemeColor(theme.text);
+-        if (contrastRatio(incRgb, bg) < INACTIVE_CONTRAST_FLOOR && tgt !== undefined) {
+-            if (contrastRatio(tgt, bg) < INACTIVE_CONTRAST_FLOOR) {
+-                result = theme.text;
+-            }
+-            else {
+-                // Contrast along the inc→tgt mix is unimodal in t (single min where
+-                // mix luminance crosses bg); t=0 fails (inc) and t=1 passes (tgt), so the
+-                // passing t-set is [t*, 1]: binary-search the smallest passing t.
+-                const mixAt = (t) => {
+-                    const mix = [0, 1, 2].map((k) => Math.round(incRgb[k] + (tgt[k] - incRgb[k]) * t));
+-                    return { mix, ok: contrastRatio(mix, bg) >= INACTIVE_CONTRAST_FLOOR };
+-                };
+-                let lo = 0, hi = 1; // t=1 passes: tgt itself clears the floor
+-                for (let i = 0; i < 24; i++) {
+-                    const t = (lo + hi) / 2;
+-                    if (mixAt(t).ok) {
+-                        hi = t;
+-                    }
+-                    else {
+-                        lo = t;
+-                    }
+-                }
+-                const { mix } = mixAt(hi); // hi was tested passing — deterministic
+-                result = `rgb(${mix[0]},${mix[1]},${mix[2]})`;
+-            }
+-        }
+-    }
++    const result = ensureContrast(inc, effectiveThemeBackground(theme), theme.text, INACTIVE_CONTRAST_FLOOR);
+     inactiveFloorCache.set(theme, result);
+     return result;
+ }
+@@ -132,17 +83,32 @@
+  * Theme-aware Text component that resolves theme color keys to raw colors
+  * (in the Claude Code visual language). This is what lets every ported CC
+  * component use `color="subtle"`-style theme keys unchanged.
++ *
++ * dsh-overrides TH.07.1: an uncolored Text takes the palette's ink
++ * (theme.text) when the app paints a themed surface, instead of falling
++ * through to the terminal's default foreground. The terminal's fg belongs to
++ * the terminal's background — on a dark terminal with a light themed surface
++ * that pairing is white-on-white (the reported bug: the /theme preview draws
++ * palette colors, the live transcript drew the terminal default). When the
++ * palette has no appBackground (built-ins: "no paint"), the terminal still
++ * owns the surface and its default ink is kept. An uncolored Text nested in
++ * a colored ThemedText inherits that ancestor's ink (ink semantics).
+  */
+ export default function ThemedText({ color, backgroundColor, dimColor = false, bold = false, italic = false, underline = false, strikethrough = false, inverse = false, wrap = 'wrap', ref, children, }) {
+     const [themeName] = useTheme();
+     const theme = getTheme(themeName);
+     const hoverColor = React.useContext(TextHoverColorContext);
+-    // Resolve theme keys to raw colors
++    const inheritedColor = React.useContext(AppTextColorContext);
++    // Resolve theme keys to raw colors. The default ink applies only where a
++    // themed surface is painted; otherwise undefined keeps ink's inheritance
++    // (an ancestor color or the terminal default).
+     const resolvedColor = !color && hoverColor
+         ? theme[hoverColor]
+         : dimColor
+             ? flooredInactive(theme)
+-            : resolveColor(color, theme);
++            : color
++                ? resolveColor(color, theme)
++                : inheritedColor ?? (paintsAppSurface(theme) ? (theme.text || undefined) : undefined);
+     const resolvedBackgroundColor = resolveColor(backgroundColor, theme);
+-    return (_jsx(Text, { ref: ref, color: resolvedColor, backgroundColor: resolvedBackgroundColor, bold: bold, italic: italic, underline: underline, strikethrough: strikethrough, inverse: inverse, wrap: wrap, children: children }));
++    return (_jsx(AppTextColorContext.Provider, { value: resolvedColor, children: _jsx(Text, { ref: ref, color: resolvedColor, backgroundColor: resolvedBackgroundColor, bold: bold, italic: italic, underline: underline, strikethrough: strikethrough, inverse: inverse, wrap: wrap, children: children }) }));
+ }
+
+--- a/lib/types/cc/markdown.js
++++ b/lib/types/cc/markdown.js
+@@ -17,6 +17,7 @@
+ import { stringWidth } from '../ink/stringWidth.js';
+ import { supportsHyperlinks } from '../ink/supports-hyperlinks.js';
+ import { colorize } from '../ink/colorize.js';
++import { paintsAppSurface } from '../themeContrast.js';
+ import { getActiveTheme } from '../theme.js';
+ import { buildSyntaxTheme } from './syntaxTheme.js';
+ import { logForDebugging } from '../utils/debug.js';
+@@ -79,6 +80,24 @@
+     return colorize(text, getActiveTheme().permission, 'foreground');
+ }
+ /**
++ * dsh-overrides TH.07.1: body copy is painted with the theme's ink instead
++ * of riding the terminal's default foreground. The app paints its own
++ * surface from the theme (Chat root, appBackground), but the terminal fg
++ * belongs to the terminal's background; when those differ — a dark terminal
++ * showing a light theme — unpainted spans render white-on-white. The /theme
++ * preview always drew theme.text, so the transcript disagreed with it.
++ * Painted per span (not around the whole paragraph) because chalk's `[39m`
++ * close would end an outer color at the first nested span. Palettes without
++ * a declared appBackground (built-ins, "no paint") keep the terminal ink.
++ */
++function paintBodyText(text) {
++    const theme = getActiveTheme();
++    if (!paintsAppSurface(theme)) {
++        return text;
++    }
++    return colorize(text, theme.text, 'foreground');
++}
++/**
+  * Inline code that reads as a file path becomes a clickable target (the
+  * OSC 8 wrap keeps the code's permission color via the identity style —
+  * createHyperlink's default blue would otherwise override it). Terminals
+@@ -182,9 +201,9 @@
+     if (isToken(token, 'heading'))
+         return renderHeading(token, state);
+     if (isToken(token, 'hr'))
+-        return '---';
++        return paintBodyText('---');
+     if (isToken(token, 'image'))
+-        return token.href;
++        return paintBodyText(token.href);
+     if (isToken(token, 'link'))
+         return renderLink(token, state);
+     if (isToken(token, 'list'))
+@@ -200,7 +219,7 @@
+     if (isToken(token, 'table'))
+         return renderTable(token, state);
+     if (isToken(token, 'escape'))
+-        return token.text;
++        return paintBodyText(token.text);
+     if (isToken(token, 'def') || isToken(token, 'del') || isToken(token, 'html')) {
+         // Link definitions, strikethrough, and raw HTML carry no ANSI
+         // representation.
+@@ -228,7 +247,11 @@
+     const indent = '  ';
+     const renderBody = () => {
+         if (!state.highlight) {
+-            return token.text;
++            // Pre-highlight frame: strip the trailing newlines BEFORE painting
++            // (the ANSI reset after them would defeat the outer strip below),
++            // then paint the raw body with the theme ink.
++            const raw = token.text.replace(/\n+$/, '');
++            return raw === '' ? '' : paintBodyText(raw);
+         }
+         let language = 'plaintext';
+         if (token.lang) {
+@@ -271,7 +294,7 @@
+         ? chalk.bold.underline(colorize(text, theme.claude, 'foreground'))
+         : token.depth === 2
+             ? chalk.bold(colorize(text, theme.permission, 'foreground'))
+-            : chalk.bold(text);
++            : chalk.bold(paintBodyText(text));
+     return styled + EOL + EOL;
+ }
+ function renderLink(token, state) {
+@@ -320,13 +343,13 @@
+         const bullet = ordinal === null ? '-' : `${formatListMarker(listDepth, ordinal)}.`;
+         const body = token.tokens
+             ? token.tokens.map(child => dispatch(child, withParent(state, token))).join('')
+-            : linkifyText(token.text);
++            : paintBodyText(linkifyText(token.text));
+         // Blue bullet marker: list structure gets a tint without loading the
+         // whole item (kimi-style `•` in the accent color).
+         const tinted = colorize(bullet, getActiveTheme().permission, 'foreground');
+         return `${tinted} ${body}${EOL}`;
+     }
+-    return linkifyText(token.text);
++    return paintBodyText(linkifyText(token.text));
+ }
+ function renderTable(token, state) {
+     const rows = [token.header, ...token.rows];
+
+--- a/lib/types/components/ThemePreview.js
++++ b/lib/types/components/ThemePreview.js
+@@ -117,12 +117,15 @@
+     const cwdFill = verbatimFill(['toolCardBackground', 'memoryBackgroundColor', 'messageActionsBackground']);
+     const timerFill = verbatimFill(['toolCardBackgroundDim', 'toolCardBackground', 'memoryBackgroundColor']);
+     const segs = [
+-        { key: 'model', bgValue: modelFill.value, fgValue: palette.inverseText, text: SEG_MODEL_TEXT },
++        // dsh-overrides TH.07.1: every filled segment picks its foreground by
++        // WCAG contrast on ITS fill (powerlineForeground) — the old fixed
++        // inverseText was 2.6–3.0:1 on light palettes' success/claude fills.
++        { key: 'model', bgValue: modelFill.value, fgValue: powerlineForeground(palette, modelFill.value, 'inverseText'), text: SEG_MODEL_TEXT },
+         { key: 'provider', bgValue: providerFill.value, fgValue: powerlineForeground(palette, providerFill.value, 'inverseText'), text: SEG_PROVIDER_TEXT },
+-        { key: 'cwd', bgValue: cwdFill, fgValue: palette.text, text: SEG_CWD_TEXT },
+-        { key: 'git', bgValue: gitFill.value, fgValue: palette.inverseText, text: SEG_GIT_TEXT },
++        { key: 'cwd', bgValue: cwdFill, fgValue: powerlineForeground(palette, cwdFill, 'text'), text: SEG_CWD_TEXT },
++        { key: 'git', bgValue: gitFill.value, fgValue: powerlineForeground(palette, gitFill.value, 'inverseText'), text: SEG_GIT_TEXT },
+         { key: 'ctx', bgValue: ctxFill.value, fgValue: powerlineForeground(palette, ctxFill.value, 'inverseText'), text: ctxText },
+-        { key: 'timer', bgValue: timerFill, fgValue: palette.claude, text: SEG_TIMER_TEXT },
++        { key: 'timer', bgValue: timerFill, fgValue: powerlineForeground(palette, timerFill, 'claude'), text: SEG_TIMER_TEXT },
+     ];
+     const wedgeWidth = stringWidth(WEDGE);
+     const widthOf = (list) => list.reduce((sum, s) => sum + stringWidth(s.text), 0)
+@@ -189,32 +192,38 @@
+ }
+ /**
+  * The frame content row: an inverse caret, normal text, dim placeholder,
+- * and the primary editor chip (` ⏎ Send `, bg = promptBorder accent,
+- * fg = inverseText — the EditorButton primary convention). The sample
+- * text yields to truncation first; the chip is dropped whole if it
++ * and the primary editor chip (` ⏎ Send `, bg = promptBorder — the default
++ * accent of the live primary EditorButton — with its foreground picked for
++ * contrast ON that fill). dsh-overrides TH.07.1: both the preview and the
++ * live button used a hardcoded inverseText here, which on light palettes was
++ * near-white on the light border (1.3–1.6:1); the fill token now matches
++ * live and both sides resolve the ink through powerlineForeground. The
++ * sample text yields to truncation first; the chip is dropped whole if it
+  * cannot fit (canon: no half-chips).
+  */
+ function FrameContentRow({ palette, innerWidth }) {
+     const chipWidth = stringWidth(CHIP_TEXT);
+     const chipFits = innerWidth >= chipWidth + 4; // caret + a breathing cell
+-    return (_jsxs(Box, { height: 1, flexShrink: 0, overflow: "hidden", flexDirection: "row", children: [_jsx(Text, { inverse: true, ...fg(palette.promptBorder), children: " " }), _jsx(Box, { flexShrink: 1, flexGrow: 1, overflow: "hidden", children: _jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { wrap: "truncate-end", ...fg(palette.text), children: FRAME_SAMPLE_TEXT }), _jsx(Text, { wrap: "truncate-end", ...fg(palette.inactive), children: FRAME_SAMPLE_DIM })] }) }), chipFits ? (_jsx(Box, { flexShrink: 0, ...bg(palette.promptBorder), children: _jsx(Text, { bold: true, ...fg(palette.inverseText), children: CHIP_TEXT }) })) : null] }));
++    return (_jsxs(Box, { height: 1, flexShrink: 0, overflow: "hidden", flexDirection: "row", children: [_jsx(Text, { inverse: true, ...fg(palette.promptBorder), children: " " }), _jsx(Box, { flexShrink: 1, flexGrow: 1, overflow: "hidden", children: _jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { wrap: "truncate-end", ...fg(palette.text), children: FRAME_SAMPLE_TEXT }), _jsx(Text, { wrap: "truncate-end", ...fg(palette.inactive), children: FRAME_SAMPLE_DIM })] }) }), chipFits ? (_jsx(Box, { flexShrink: 0, ...bg(palette.promptBorder), children: _jsx(Text, { bold: true, ...fg(powerlineForeground(palette, palette.promptBorder, 'inverseText')), children: CHIP_TEXT }) })) : null] }));
+ }
+ /**
+- * The transcript's user line: a full-width message row with the theme's
+- * userMessageBackground fill and text foreground — the way MessageList
+- * paints user turns. The background prop is a no-op for palettes that
+- * leave the key empty (builtin `dark`), so the row degrades to plain text.
++ * The transcript's user line: bold `briefLabelYou` on the app background —
++ * exactly the live UserPromptMessage (Kimi style: the user turn is a bold
++ * tint, no fill). dsh-overrides TH.07.1: the preview used to paint a
++ * userMessageBackground band with `text` ink, which the live transcript
++ * never draws; the preview must not show a surface the app does not have.
+  */
+ function TranscriptUserRow({ palette, innerWidth }) {
+-    return (_jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", ...bg(palette.userMessageBackground), children: _jsx(Text, { wrap: "truncate-end", ...fg(palette.text), children: TRANSCRIPT_USER_TEXT.padEnd(innerWidth).slice(0, innerWidth) }) }));
++    return (_jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", children: _jsx(Text, { bold: true, wrap: "truncate-end", ...fg(palette.briefLabelYou ?? palette.text), children: TRANSCRIPT_USER_TEXT.padEnd(innerWidth).slice(0, innerWidth) }) }));
+ }
+ /**
+- * The transcript's assistant line: plain text with an inline code token
+- * in the theme's syntaxString color — how MessageList renders `code`
+- * spans. Single text run, truncate-end under width pressure.
++ * The transcript's assistant line: plain text with an inline code token in
++ * the theme's `permission` color — the live markdown inline-code paint
++ * (cc/markdown.js paintInlineCode), not the syntaxString token the preview
++ * used to show. Single text run, truncate-end under width pressure.
+  */
+ function TranscriptAssistantRow({ palette }) {
+-    return (_jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", children: _jsxs(Text, { wrap: "truncate-end", ...fg(palette.text), children: [TRANSCRIPT_ASSISTANT_LEAD, _jsx(Text, { ...fg(palette.syntaxString), children: TRANSCRIPT_ASSISTANT_CODE }), TRANSCRIPT_ASSISTANT_TAIL] }) }));
++    return (_jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", children: _jsxs(Text, { wrap: "truncate-end", ...fg(palette.text), children: [TRANSCRIPT_ASSISTANT_LEAD, _jsx(Text, { ...fg(palette.permission), children: TRANSCRIPT_ASSISTANT_CODE }), TRANSCRIPT_ASSISTANT_TAIL] }) }));
+ }
+ /**
+  * One code-block border row in the theme's bashBorder: the top row carries
+@@ -356,7 +365,7 @@
+  */
+ function FullscreenChatLayout({ palette, innerWidth }) {
+     const cursorBlock = '█'; // █ — same streaming cursor the live row uses
+-    return (_jsxs(_Fragment, { children: [_jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", paddingLeft: 1, ...bg(palette.userMessageBackground), children: _jsxs(Text, { wrap: "truncate-end", ...fg(palette.text), children: [_jsx(Text, { bold: true, ...fg(palette.briefLabelYou ?? palette.text), children: "You " }), TRANSCRIPT_USER_TEXT] }) }), _jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", paddingLeft: 1, children: _jsxs(Text, { wrap: "truncate-end", ...fg(palette.text), children: [_jsx(Text, { bold: true, ...fg(palette.briefLabelClaude ?? palette.claude), children: "GLM " }), TRANSCRIPT_ASSISTANT_LEAD, _jsx(Text, { ...fg(palette.syntaxString), children: TRANSCRIPT_ASSISTANT_CODE }), TRANSCRIPT_ASSISTANT_TAIL, _jsx(Text, { ...fg(palette.text), children: cursorBlock })] }) }), _jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", paddingLeft: 1, children: _jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { ...fg(palette.toolDotTask), children: TOOL_CARD_LEAD }), _jsx(Text, { bold: true, ...fg(palette.toolNameMutate ?? palette.claude), children: TOOL_CARD_NAME }), _jsx(Text, { ...fg(palette.inactive), children: " " }), _jsx(Text, { ...fg(palette.syntaxString), children: TOOL_CARD_TARGET }), _jsx(Text, { ...fg(palette.inactive), children: " · streaming" })] }) })] }));
++    return (_jsxs(_Fragment, { children: [_jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", paddingLeft: 1, ...bg(palette.userMessageBackground), children: _jsxs(Text, { wrap: "truncate-end", ...fg(palette.text), children: [_jsx(Text, { bold: true, ...fg(palette.briefLabelYou ?? palette.text), children: "You " }), TRANSCRIPT_USER_TEXT] }) }), _jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", paddingLeft: 1, children: _jsxs(Text, { wrap: "truncate-end", ...fg(palette.text), children: [_jsx(Text, { bold: true, ...fg(palette.briefLabelClaude ?? palette.claude), children: "GLM " }), TRANSCRIPT_ASSISTANT_LEAD, _jsx(Text, { ...fg(palette.permission), children: TRANSCRIPT_ASSISTANT_CODE }), TRANSCRIPT_ASSISTANT_TAIL, _jsx(Text, { ...fg(palette.text), children: cursorBlock })] }) }), _jsx(Box, { height: 1, flexShrink: 0, overflow: "hidden", paddingLeft: 1, children: _jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { ...fg(palette.toolDotTask), children: TOOL_CARD_LEAD }), _jsx(Text, { bold: true, ...fg(palette.toolNameMutate ?? palette.claude), children: TOOL_CARD_NAME }), _jsx(Text, { ...fg(palette.inactive), children: " " }), _jsx(Text, { ...fg(palette.syntaxString), children: TOOL_CARD_TARGET }), _jsx(Text, { ...fg(palette.inactive), children: " · streaming" })] }) })] }));
+ }
+ /**
+  * Fullscreen §C: effects row — a spinner frame (toolDotExec) + a glyph-bar
+
+--- a/lib/types/components/powerlinePalette.js
++++ b/lib/types/components/powerlinePalette.js
+@@ -209,5 +209,20 @@
+             bestValue = raw;
+         }
+     }
++    // A mid-tone fill can be too close to EVERY role in the palette
++    // (solarized-dark promptBorder after the floor: text 2.21:1,
++    // inverseText 2.16:1). Black and white are always available in a
++    // terminal; when no palette role clears the 3:1 UI minimum, take the
++    // more readable of the two so a filled chip/segment never drops below it.
++    if (bestRatio < 3) {
++        for (const raw of ['#FFFFFF', '#000000']) {
++            const rgb = parsePaletteColor(raw);
++            const ratio = contrastRatio(background, rgb);
++            if (ratio > bestRatio) {
++                bestRatio = ratio;
++                bestValue = raw;
++            }
++        }
++    }
+     return bestValue;
+ }
+
+--- a/lib/types/components/PromptEditor.js
++++ b/lib/types/components/PromptEditor.js
+@@ -1,6 +1,8 @@
+ import { jsx as _jsx } from "react/jsx-runtime";
+ import React from 'react';
+-import { Box, Text } from '../ui.js';
++import { Box, Text, useTheme } from '../ui.js';
++import { getTheme } from '../theme.js';
++import { powerlineForeground } from './powerlinePalette.js';
+ let editorNode = null;
+ const listeners = new Set();
+ /** Publish (or withdraw, with null) the fullscreen editor subtree. */
+@@ -42,7 +44,18 @@
+  */
+ export function EditorButton({ label, hint, onClick, primary, accent, }) {
+     const [hovered, setHovered] = React.useState(false);
++    const [themeName] = useTheme();
++    const theme = getTheme(themeName);
+     const text = hint === undefined ? ` ${label} ` : ` ${label} ${hint} `;
++    // dsh-overrides TH.07.1: the primary pill used a hardcoded inverseText
++    // which disappeared on light accents (promptBorder on a light palette).
++    // Resolve the ink against the ACTUAL fill the Box paints, preferring
++    // inverseText, exactly like the filled powerline segments.
++    const primaryFill = primary ? (accent ?? 'claude') : undefined;
++    const primaryFillValue = primaryFill === undefined ? undefined : (theme[primaryFill] || primaryFill);
++    const primaryFg = primary && !hovered && primaryFillValue !== undefined
++        ? powerlineForeground(theme, primaryFillValue, 'inverseText')
++        : undefined;
+     return (_jsx(Box, { flexShrink: 0, backgroundColor: primary
+             ? hovered
+                 ? 'userMessageBackgroundHover'
+@@ -56,5 +69,5 @@
+             setHovered(true);
+         }, onMouseLeave: () => {
+             setHovered(false);
+-        }, children: _jsx(Text, { bold: primary || hovered, color: primary && !hovered ? 'inverseText' : undefined, dimColor: !primary && !hovered, children: text }) }));
++        }, children: _jsx(Text, { bold: primary || hovered, color: primaryFg, dimColor: !primary && !hovered, children: text }) }));
+ }
+
+--- a/lib/types/screens/StatusLine.js
++++ b/lib/types/screens/StatusLine.js
+@@ -354,16 +354,20 @@
+     const add = (key, bgKey, width, node) => {
+         segments.push({ key, bgKey, width, node });
+     };
+-    add('model', modelFill.value, stringWidth(modelText), _jsx(PowerlineSegment, { bg: modelFill.value, fg: "inverseText", plainFg: "claude", id: "model", hoverProps: hoverProps, plain: plain, children: modelText }, "model"));
++    // dsh-overrides TH.07.1: the segment foreground follows the fill's
++    // contrast (same resolver the preview uses), not a fixed inverseText —
++    // light palettes pair light inks with light fills (2.6–3.0:1).
++    const modelFg = powerlineForeground(palette, modelFill.value, 'inverseText');
++    add('model', modelFill.value, stringWidth(modelText), _jsx(PowerlineSegment, { bg: modelFill.value, fg: modelFg, plainFg: "claude", id: "model", hoverProps: hoverProps, plain: plain, children: modelText }, "model"));
+     if (statusBar.cwd) {
+         const cwdText = ` ${displayCwd} `;
+         const cwdFill = verbatimFill(['toolCardBackground', 'memoryBackgroundColor', 'messageActionsBackground']);
+-        add('cwd', cwdFill, stringWidth(cwdText), _jsx(PowerlineSegment, { bg: cwdFill, fg: "text", plainFg: "text", id: "cwd", hoverProps: hoverProps, plain: plain, children: cwdText }, "cwd"));
++        add('cwd', cwdFill, stringWidth(cwdText), _jsx(PowerlineSegment, { bg: cwdFill, fg: powerlineForeground(palette, cwdFill, 'text'), plainFg: "text", id: "cwd", hoverProps: hoverProps, plain: plain, children: cwdText }, "cwd"));
+     }
+     if (statusBar.gitBranch && channel.gitBranch) {
+         const gitText = ` ⎇ ${channel.gitBranch} `;
+         const gitFill = pickPowerlineFill(palette, ['success', 'toolDotExec', 'suggestion', 'remember'], [modelFill.value]);
+-        add('git', gitFill.value, stringWidth(gitText), _jsx(PowerlineSegment, { bg: gitFill.value, fg: "inverseText", plainFg: "success", plain: plain, children: gitText }, "git"));
++        add('git', gitFill.value, stringWidth(gitText), _jsx(PowerlineSegment, { bg: gitFill.value, fg: powerlineForeground(palette, gitFill.value, 'inverseText'), plainFg: "success", plain: plain, children: gitText }, "git"));
+     }
+     // dsh-overrides 56: the ctx segment's two rungs — the configured form
+     // and the percent-only compact (the invariant-8 minimum form, canon
+@@ -426,7 +430,7 @@
+         // dsh-overrides 48: the budget counts the PADDED text (stable).
+         const timerWidth = 2 + stringWidth(stableTimerText(elapsed)) + 2;
+         const timerFill = verbatimFill(['toolCardBackgroundDim', 'toolCardBackground', 'memoryBackgroundColor']);
+-        add('timer', timerFill, timerWidth, _jsx(PowerlineSegment, { bg: timerFill, fg: "claude", plainFg: "claude", plain: plain, children: _jsx(TurnTimerSegment, { turnStart: channel.turnStart }) }, "timer"));
++        add('timer', timerFill, timerWidth, _jsx(PowerlineSegment, { bg: timerFill, fg: powerlineForeground(palette, timerFill, 'claude'), plainFg: "claude", plain: plain, children: _jsx(TurnTimerSegment, { turnStart: channel.turnStart }) }, "timer"));
+     }
+     // Overflow: drop segments right-to-left (timer, ctx, git, cwd — the model
+     // identity always survives; the row itself clips via overflow:hidden).
+@@ -473,7 +477,7 @@
+             continue;
+         }
+         if (protectCtx && columns >= 40 && !modelCompacted) {
+-            segments[0] = { key: 'model', bgKey: modelFill.value, width: stringWidth(modelCompactText), node: _jsx(PowerlineSegment, { bg: modelFill.value, fg: "inverseText", plainFg: "claude", id: "model", hoverProps: hoverProps, plain: plain, children: modelCompactText }, "model") };
++            segments[0] = { key: 'model', bgKey: modelFill.value, width: stringWidth(modelCompactText), node: _jsx(PowerlineSegment, { bg: modelFill.value, fg: modelFg, plainFg: "claude", id: "model", hoverProps: hoverProps, plain: plain, children: modelCompactText }, "model") };
+             modelCompacted = true;
+             continue;
+         }
+
+--- /dev/null
++++ b/lib/types/themeContrast.js
+@@ -0,0 +1,248 @@
++/**
++ * dsh theme contrast helpers (TH.07).
++ *
++ * The palette's `appBackground` is the surface the app paints; every text
++ * token must clear a minimum WCAG ratio against IT, not against a hardcoded
++ * black. Light palettes were the blind spot: `appBackground` empty (built-in
++ * `light`) or missing (every generated file theme) made the old floor assume
++ * #000000, so a light theme's dim/inactive text was never lifted and live
++ * text nodes that inherited the terminal foreground vanished on a painted
++ * light background (white on white).
++ *
++ * This module is the shared, dependency-free implementation used by
++ * ThemedText (render-time floor) and customTheme (palette-build floor) so the
++ * preview and the live app read the same floored palette.
++ */
++
++/** WCAG AA normal-text ratio. */
++export const AA_TEXT = 4.5;
++/** Documented light surface for a palette without an appBackground. */
++const LIGHT_FALLBACK_BG = '#F6F3ED';
++/** Assumed dark surface for a palette without an appBackground. */
++const DARK_FALLBACK_BG = '#000000';
++
++/**
++ * Parse #rgb/#rrggbb/#rrggbbaa (alpha ignored) or rgb(r,g,b) into [r,g,b].
++ * @param value - Candidate color string.
++ * @returns RGB triple, or undefined for unparsable/empty values.
++ */
++export function parseThemeColor(value) {
++    if (typeof value !== 'string') {
++        return undefined;
++    }
++    let m = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(value.trim());
++    if (m !== null) {
++        const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
++        return r > 255 || g > 255 || b > 255 ? undefined : [r, g, b];
++    }
++    m = /^#(?:([0-9a-fA-F]{3})|([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?)$/.exec(value.trim());
++    if (m === null) {
++        return undefined;
++    }
++    const hex = m[1] !== undefined ? m[1].replace(/./g, (c) => c + c) : m[2];
++    const n = parseInt(hex, 16);
++    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
++}
++
++/** WCAG relative luminance of an [r,g,b] triple. */
++export function wcagLuminance([r, g, b]) {
++    const lin = (c) => {
++        const s = c / 255;
++        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
++    };
++    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
++}
++
++/** WCAG contrast ratio between two [r,g,b] triples. */
++export function contrastRatio(a, b) {
++    const la = wcagLuminance(a), lb = wcagLuminance(b);
++    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
++}
++
++/**
++ * The surface a palette renders on: its `appBackground` when parsable,
++ * otherwise the documented fallback for its polarity. Polarity comes from
++ * the ink text (dark ink => light surface) — the same signal the theme
++ * contract uses; `background` is a badge fill and must never be the source.
++ * @param theme - A resolved palette.
++ * @returns Parsed background RGB.
++ */
++export function effectiveThemeBackground(theme) {
++    const declared = parseThemeColor(theme?.appBackground);
++    if (declared !== undefined) {
++        return declared;
++    }
++    const ink = parseThemeColor(theme?.text);
++    // Same polarity signal as isLightThemeActive(): Rec. 601 luma < 140 means
++    // dark ink on a light surface.
++    if (ink !== undefined && (0.299 * ink[0] + 0.587 * ink[1] + 0.114 * ink[2]) < 140) {
++        return parseThemeColor(LIGHT_FALLBACK_BG);
++    }
++    return parseThemeColor(DARK_FALLBACK_BG);
++}
++
++/**
++ * True when the palette declares an app surface (a parsable appBackground).
++ * Built-in palettes intentionally leave it empty ("no paint"): the terminal
++ * owns the background there, so text must keep the terminal's default ink
++ * instead of the palette's (a built-in light theme on a dark terminal would
++ * otherwise paint dark ink on the terminal's dark surface).
++ * @param theme - A resolved palette.
++ * @returns Whether the app paints a theme background.
++ */
++export function paintsAppSurface(theme) {
++    return parseThemeColor(theme?.appBackground) !== undefined;
++}
++
++/**
++ * Lift `value` toward `target` until it clears `minRatio` against `bg`.
++ * Unparsable values pass through untouched (ansi: names, ansi256(), '').
++ * When the target itself cannot clear the floor it is the best the palette
++ * can do; otherwise a 24-iteration binary search finds the smallest blend.
++ * @param value - Candidate color (unparsable values are returned as-is).
++ * @param bg - Parsed background RGB.
++ * @param target - Preferred readable color (usually theme.text).
++ * @param minRatio - Minimum WCAG ratio.
++ * @returns A readable color string (original when already passing).
++ */
++export function ensureContrast(value, bg, target, minRatio) {
++    const rgb = parseThemeColor(value);
++    if (rgb === undefined || bg === undefined) {
++        return value;
++    }
++    if (contrastRatio(rgb, bg) >= minRatio) {
++        return value;
++    }
++    const tgt = parseThemeColor(target);
++    if (tgt === undefined) {
++        return value;
++    }
++    if (contrastRatio(tgt, bg) < minRatio) {
++        return target;
++    }
++    const mixAt = (t) => [0, 1, 2].map((k) => Math.round(rgb[k] + (tgt[k] - rgb[k]) * t));
++    let lo = 0, hi = 1;
++    for (let i = 0; i < 24; i++) {
++        const t = (lo + hi) / 2;
++        if (contrastRatio(mixAt(t), bg) >= minRatio) {
++            hi = t;
++        }
++        else {
++            lo = t;
++        }
++    }
++    const mix = mixAt(hi);
++    return `rgb(${mix[0]},${mix[1]},${mix[2]})`;
++}
++
++/**
++ * Minimum ratio per text/border token, against the palette's actual surface.
++ *
++ * Secondary copy (dim labels, code-fence labels, comments, muted metadata,
++ * the input frame border) is held to 4.5 where it is body text and 3.0 where
++ * it is a UI boundary. Accent roles are ALSO floored at 3.0 because the app
++ * paints them as TEXT in real surfaces — the user prompt (briefLabelYou),
++ * inline code (permission), todo/subagent glyphs, tool names, the semantic
++ * role row (success/warning/error/claude/suggestion/planMode) and syntax
++ * spans. Pastel light palettes sat at 1.3–2.9:1 on their own background, so
++ * labels that look right on the dark palettes vanished on light ones. 3.0 is
++ * the WCAG non-text/UI minimum and the brief's FAIL threshold for primary
++ * text; primary ink (`text`) stays the palette's exact value. Fills that
++ * carry text on top (powerline segments, the send chip) are handled per-fill
++ * by powerlineForeground, not here.
++ */
++export const TEXT_CONTRAST_FLOORS = Object.freeze({
++    // Match ThemedText's render-time dim floor (5.0) so the preview's raw
++    // palette and the live floored text are the same color, not 4.5 vs 5.0.
++    inactive: 5.0,
++    inactiveShimmer: 5.0,
++    subtle: 3.0,
++    syntaxComment: 3.0,
++    syntaxOperator: 3.0,
++    syntaxPunctuation: 3.0,
++    subagentModel: 4.5,
++    subagentElapsed: 4.5,
++    promptBorder: 3.0,
++    // Accents painted as text (see the doc above).
++    success: 3.0,
++    warning: 3.0,
++    error: 3.0,
++    suggestion: 3.0,
++    permission: 3.0,
++    claude: 3.0,
++    planMode: 3.0,
++    briefLabelYou: 3.0,
++    briefLabelClaude: 3.0,
++    toolDotExec: 3.0,
++    toolDotRead: 3.0,
++    toolDotWrite: 3.0,
++    toolDotWeb: 3.0,
++    toolDotTask: 3.0,
++    toolNameExec: 3.0,
++    toolNameMutate: 3.0,
++    remember: 3.0,
++    bashBorder: 3.0,
++    autoAccept: 3.0,
++    merged: 3.0,
++    fastMode: 3.0,
++    ide: 3.0,
++    professionalBlue: 3.0,
++    chromeYellow: 3.0,
++    syntaxKeyword: 3.0,
++    syntaxString: 3.0,
++    syntaxNumber: 3.0,
++    syntaxFunction: 3.0,
++    syntaxType: 3.0,
++    syntaxConstant: 3.0,
++    syntaxVariable: 3.0,
++    // Subagent glyphs are painted as text on the transcript surface.
++    subagentBullet: 3.0,
++    red_FOR_SUBAGENTS_ONLY: 3.0,
++    blue_FOR_SUBAGENTS_ONLY: 3.0,
++    green_FOR_SUBAGENTS_ONLY: 3.0,
++    yellow_FOR_SUBAGENTS_ONLY: 3.0,
++    purple_FOR_SUBAGENTS_ONLY: 3.0,
++    orange_FOR_SUBAGENTS_ONLY: 3.0,
++    // Diff word tokens render INSIDE diffAddedDimmed/diffRemovedDimmed, not on
++    // the app surface; floorThemeTextColors resolves their own fill below.
++    diffAddedWord: 3.0,
++    diffRemovedWord: 3.0,
++});
++
++/** Text tokens whose legibility is measured against a fill, not the surface. */
++const TEXT_KEYS_WITH_OWN_SURFACE = Object.freeze({
++    diffAddedWord: 'diffAddedDimmed',
++    diffRemovedWord: 'diffRemovedDimmed',
++});
++
++/**
++ * Return a copy of `theme` whose secondary-text tokens clear their floors
++ * against the palette's own background. Already-readable palettes are
++ * returned unchanged (the same object identity, so callers can memoize).
++ * @param theme - A resolved palette.
++ * @returns The floored palette (or the input when nothing changed).
++ */
++export function floorThemeTextColors(theme) {
++    if (theme === undefined || theme === null) {
++        return theme;
++    }
++    const bg = effectiveThemeBackground(theme);
++    let changed = false;
++    const out = { ...theme };
++    for (const [key, min] of Object.entries(TEXT_CONTRAST_FLOORS)) {
++        const value = theme[key];
++        if (value === undefined || value === '') {
++            continue;
++        }
++        const surfaceKey = TEXT_KEYS_WITH_OWN_SURFACE[key];
++        const surface = surfaceKey === undefined
++            ? bg
++            : (parseThemeColor(theme[surfaceKey]) ?? bg);
++        const floored = ensureContrast(value, surface, theme.text, min);
++        if (floored !== value) {
++            out[key] = floored;
++            changed = true;
++        }
++    }
++    return changed ? out : theme;
++}

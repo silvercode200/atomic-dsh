@@ -1,0 +1,64 @@
+# Goal:      DSH-COUNTER-TREE-AWARE (plan row): mainAgentPlan строится по
+#            flat-preorder дерева todo через ОБЩИЙ с GoalTodoPanel хелпер
+#            `todoCurrent`, а не по верхнему уровню — компактный `step k/n`
+#            в MainAgentRow совпадает с панельным `● current` и хедером
+#            `✓ X/N` в ОДНОМ узле (n = все узлы дерева, k = позиция первого
+#            in_progress/первого открытого в том же обходе). Ревизия снапшота
+#            (channel.todosRevision) прокидывается в GoalTodoPanel как dep.
+# Family:    CH.08
+# Status:    live
+# Files:     lib/types/screens/Chat.js
+# Marker:    DSH-COUNTER-TREE-AWARE-PLAN
+# Evidence:  node --test tests/goaltodo-counter-tree.test.mjs → 0 fail
+#            (step k/n == панельный ● == хедер ✓ X/N на дереве с детьми;
+#            3 сценария консистентности current↔k).
+# Upstream:  not-applicable
+# Added:     2026-11-03
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -47,7 +47,12 @@
+ import { TooltipLayer } from '../components/Tooltip.js';
+ import { PromptInput } from '../components/PromptInput.js';
+ import { PromptEditorLayer } from '../components/PromptEditor.js';
+-import { GoalTodoPanel } from '../components/GoalTodoPanel.js';
++import { GoalTodoPanel, todoTreePreorder } from '../components/GoalTodoPanel.js';
++// dsh-overrides CH.08.5 — DSH-COUNTER-TREE-AWARE-PLAN: `todoCurrent` is the
++// shared walk/active-pick helper; kept on a SEPARATE import line so the exact
++// `{ GoalTodoPanel, todoTreePreorder }` line stays byte-identical for the
++// CH.11.1 source-contract (it pins that import text).
++import { todoCurrent } from '../components/GoalTodoPanel.js';
+ import { MainAgentRow } from '../components/Chat/MainAgentRow.js';
+ // dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: pure view-cycle transitions.
+ import { currentViewMode, nextViewMode, viewModeFlags, viewModeFromSettings } from '../components/Chat/subagentViewMode.js';
+@@ -3616,10 +3621,18 @@
+     // todo), the first in-progress item is the active step. No todos → no row
+     // (MainAgentRow returns null), so an idle session gains no extra line.
+     const mainAgentPlan = (() => {
+-        const todos = channel.todos ?? [];
+-        const steps = todos.map(todo => (typeof todo.content === 'string' ? todo.content : ''));
+-        const inProgress = todos.findIndex(todo => todo.status === 'in_progress');
+-        const currentIndex = inProgress >= 0 ? inProgress : 0;
++        // dsh-overrides CH.08.5 — DSH-COUNTER-TREE-AWARE-PLAN: the plan step
++        // list is the todo TREE in flat-preorder (the same order the
++        // GoalTodoPanel renders), so the compact `step k/n` counter matches the
++        // panel header `✓ X/N`: `n` = total nodes at every level, `k` = the
++        // position of the first in_progress node in that walk. A flat
++        // top-level map reported one step per parent and skipped the children
++        // the model is working on. The walk AND the active-node pick come from
++        // the SHARED `todoCurrent` helper, so the panel `● current` row and
++        // this `step k/n` can never point at different nodes (MAJOR-1 review
++        // finding). Companion: TG.17.1 tree-aware panel counter.
++        const { ordered, index: currentIndex } = todoCurrent(channel.todos ?? []);
++        const steps = ordered.map(todo => (typeof todo.content === 'string' ? todo.content : ''));
+         return { steps, currentIndex };
+     })();
+     return (_jsxs(Box, { ref: wakeTickRef, backgroundColor: appBackground, flexDirection: "column", flexGrow: 1, width: "100%", justifyContent: "flex-end", ...(fullscreen || terminalRows <= 0 ? {} : { height: terminalRows, flexShrink: 0 }), children: [_jsxs(Box, { flexDirection: "row", flexGrow: channel.rows.length > 0 ? 1 : 0, flexShrink: 1, width: "100%", children: [_jsxs(ScrollBox, { ref: setHandle, flexDirection: "column", flexGrow: 1, flexShrink: 1, stickyScroll: true, maxViewportHeight: inlineScrollMaxHeight,
+@@ -3663,7 +3676,7 @@
+                         // the bottom push when a new status was written into it — cannot exist.
+                         // The animated status now lives in the status bar data row (StatusLine
+                         // statusRow/statusActive below).
+-                        agentRowPlacement === 'above-subagents' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: viewModeFromSettings(channel.statusBar, todoCollapsed), onToggle: cycleGoalTodoView, agentRow: agentRowPlacement === 'merged-with-subagents' ? _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }) : null }), agentRowPlacement === 'between-subagents-and-input' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
++                        agentRowPlacement === 'above-subagents' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: viewModeFromSettings(channel.statusBar, todoCollapsed), onToggle: cycleGoalTodoView, revision: channel.todosRevision, agentRow: agentRowPlacement === 'merged-with-subagents' ? _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }) : null }), agentRowPlacement === 'between-subagents-and-input' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
+                                 // An expanded auto recap collapses back to its dim row;
+                                 // a manual /recap closes outright.
+                                 if (recap.auto) {

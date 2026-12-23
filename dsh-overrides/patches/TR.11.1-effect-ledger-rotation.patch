@@ -1,0 +1,142 @@
+# Goal:      Долг 8 (DEBTS-20261222 d8): ротация effect-ledger.jsonl. Журнал
+#            эффектов плагинов Append-only рос без предела (наблюдался живой
+#            файл 2.5 МБ). Владелец формата — lib/types/dsh-adapter/
+#            effect-ledger.js (TuiEffectLedgerRuntime.record). Патч: cap
+#            EFFECT_LEDGER_MAX_BYTES = 1 МиБ / EFFECT_LEDGER_MAX_LINES = 2000;
+#            перед append rotateLedgerFile() читает файл, при переполнении
+#            оставляет новейший валидный JSONL-хвост (битые строки
+#            выкидываются), пишет атомарно temp+rename (0600); в пределах cap
+#            файл байт-в-байт не трогается (идемпотентно); sequence продолжает
+#            нумерацию с последней строки. Ошибки ротации не роняют запись.
+# Family:    TR.11
+# Status:    live
+# Files:     lib/types/dsh-adapter/effect-ledger.js
+# Marker:    DSH-TR111-EFFECT-LEDGER-ROTATION
+# Require:   lib/types/dsh-adapter/effect-ledger.js :: export const EFFECT_LEDGER_MAX_BYTES = 1024 * 1024
+# Require:   lib/types/dsh-adapter/effect-ledger.js :: export const EFFECT_LEDGER_MAX_LINES = 2000
+# Require:   lib/types/dsh-adapter/effect-ledger.js :: export function capEffectLedgerText(text, options = {})
+# Require:   lib/types/dsh-adapter/effect-ledger.js :: export function rotateLedgerFile(file, options = {})
+# Require:   lib/types/dsh-adapter/effect-ledger.js :: rotateLedgerFile(state.file);
+# Evidence:  node --test tests/effect-ledger-rotation.test.mjs → RED 0/3
+#            (экспорты отсутствуют, стек 142), GREEN 3/3 после патча;
+#            tests/live-hygiene-script.test.mjs — чистка .orig/ledger; apply
+#            failed=0; lint FAIL:0; series PASS
+# Upstream:  not-applicable
+# Added:     2026-12-22
+
+--- a/lib/types/dsh-adapter/effect-ledger.js
++++ b/lib/types/dsh-adapter/effect-ledger.js
+@@ -26,7 +26,10 @@
+  *   false` is what structurally bans secrets from the ledger: callers
+  *   cannot smuggle payload fields through.
+  * - SEQUENCE: continues across restarts (max sequence in the existing file
+- *   + 1); corrupt lines are skipped, never rewritten.
++ *   + 1); corrupt lines are skipped on resume and dropped on rotation.
++ * - ROTATION: before each append the file is capped to the newest valid
++ *   JSONL tail (EFFECT_LEDGER_MAX_BYTES / EFFECT_LEDGER_MAX_LINES), replaced
++ *   atomically, so the append-only journal cannot grow without bound.
+  * - NEVER THROWS: recording is observability, not a gate — internal errors
+  *   (including disk failures) are caught and warned, the caller's path is
+  *   unaffected.
+@@ -34,7 +37,7 @@
+  * privacyClass: operational — records hold identifiers and error codes,
+  * never message content, storage values, or grant-file contents.
+  */
+-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
++import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+ import { dirname, join } from 'node:path';
+ import { Service } from '@deepseek-ai/cordis';
+ import { DATA_DIR } from '../utils/paths.js';
+@@ -44,6 +47,10 @@
+ import { compositionRoot, concreteService } from './host-access.js';
+ /** Default ledger file (JSONL, one record per line). */
+ export const EFFECT_LEDGER_FILE = join(DATA_DIR, 'effect-ledger.jsonl');
++/** Hard caps for the append-only ledger (TR.11.1 / DSH-TR111-EFFECT-LEDGER-ROTATION):
++ *  an oversized file keeps only its newest valid JSONL tail. */
++export const EFFECT_LEDGER_MAX_BYTES = 1024 * 1024;
++export const EFFECT_LEDGER_MAX_LINES = 2000;
+ /** Resource kinds recorded by the host's wired emitters. */
+ export const LEDGER_RESOURCE_KINDS = [
+     'command',
+@@ -65,6 +72,72 @@
+     const cleaned = value.replace(/[\x00-\x1f\x7f-\x9f]/g, '').slice(0, max);
+     return cleaned === '' ? fallback : cleaned;
+ }
++/** Count non-empty JSONL lines (cheap cap check, no parsing). */
++function ledgerLineCount(text) {
++    let count = 0;
++    for (const line of text.split('\n'))
++        if (line.trim() !== '')
++            count += 1;
++    return count;
++}
++/**
++ * TR.11.1 / DSH-TR111-EFFECT-LEDGER-ROTATION: cap the append-only ledger.
++ * Returns `text` unchanged while it fits both caps; otherwise keeps the
++ * newest valid JSONL lines that fit (dropping corrupt lines and older
++ * records). The result is valid JSONL with a trailing newline, or empty when
++ * no valid line fits.
++ */
++export function capEffectLedgerText(text, options = {}) {
++    const maxBytes = options.maxBytes ?? EFFECT_LEDGER_MAX_BYTES;
++    const maxLines = options.maxLines ?? EFFECT_LEDGER_MAX_LINES;
++    if (Buffer.byteLength(text, 'utf8') <= maxBytes && ledgerLineCount(text) <= maxLines)
++        return text;
++    const valid = [];
++    for (const line of text.split('\n')) {
++        if (line.trim() === '')
++            continue;
++        try {
++            JSON.parse(line);
++            valid.push(line);
++        }
++        catch {
++            // Corrupt lines are dropped only during a cap rewrite; they do not
++            // belong to the JSONL contract.
++        }
++    }
++    const kept = [];
++    let bytes = 0;
++    for (let index = valid.length - 1; index >= 0 && kept.length < maxLines; index -= 1) {
++        const line = valid[index];
++        const lineBytes = Buffer.byteLength(line, 'utf8') + 1;
++        if (kept.length > 0 && bytes + lineBytes > maxBytes)
++            break;
++        kept.push(line);
++        bytes += lineBytes;
++    }
++    kept.reverse();
++    return kept.length === 0 ? '' : `${kept.join('\n')}\n`;
++}
++/**
++ * TR.11.1 / DSH-TR111-EFFECT-LEDGER-ROTATION: cap the ledger file in place
++ * (atomic temp + rename). Called before each append so growth is bounded;
++ * never throws — a failed rotation must not break recording.
++ */
++export function rotateLedgerFile(file, options = {}) {
++    try {
++        const text = readFileSync(file, 'utf8');
++        const capped = capEffectLedgerText(text, options);
++        if (capped === text)
++            return false;
++        const temp = `${file}.rotate.tmp`;
++        writeFileSync(temp, capped, { mode: 0o600 });
++        renameSync(temp, file);
++        return true;
++    }
++    catch {
++        return false; // missing file or disk error — recording never throws
++    }
++}
+ /** `ctx.tuiEffectLedger` — append-only effect journal (C-060). */
+ export class TuiEffectLedgerRuntime extends Service {
+     constructor(ctx, options = {}) {
+@@ -149,6 +222,8 @@
+                 return;
+             }
+             mkdirSync(dirname(state.file), { recursive: true, mode: 0o700 });
++            // TR.11.1 / DSH-TR111-EFFECT-LEDGER-ROTATION: cap before append.
++            rotateLedgerFile(state.file);
+             appendFileSync(state.file, `${JSON.stringify(record)}\n`, { mode: 0o600 });
+             state.sequence += 1;
+         }

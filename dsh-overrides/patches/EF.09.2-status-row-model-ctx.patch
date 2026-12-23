@@ -1,0 +1,147 @@
+# Goal:      invariant 8 (canon §1.8) holds while the single footer row is
+#            swapped: with an active toast (notice), the working-status window
+#            or the activity line owning the EF.09.1 fixed cell, the
+#            protected minimum pair model+chosen-context-metric keeps its
+#            right-hand slot. The pair reuses the data-row field nodes
+#            (compact rungs of dsh-overrides 56, SB.08.1 minimumProtect at
+#            columns>=40) and honours the effects.json Minimum-metric choice
+#            ('ctx' default, 'comp' when compactProgress is the chosen
+#            metric); the transient side truncates, the row stays height-1
+#            (no wrap, no second line), so the EF.09.1 no-gap goal is
+#            untouched. Root cause of the 2026-12-22 golden RED
+#            (sweep_w47_minimum / scenario_smoke: ctx_markers=0): EF.09.1
+#            replaced the WHOLE data row with the transient content, so
+#            model+ctx left the screen during every notice (4 s) and status
+#            (10 s) window.
+# Family:    EF.09
+# Status:    live
+# Files:     lib/types/screens/StatusLine.js
+# Marker:    DSH-STATUS-ROW-MODEL-CTX
+# Require:   lib/types/screens/StatusLine.js :: DSH-STATUS-ROW-MODEL-CTX
+# Require:   lib/types/screens/StatusLine.js :: const shownMinimumPairParts = fitFieldParts(
+# Require:   lib/types/screens/StatusLine.js :: const transientNode = rowKind === 'notice'
+# Evidence:  tests/statusline-model-ctx-swap.test.mjs — headless ink-проба
+#            StatusLine (w47/w180, notice + working-status + comp-метрика в
+#            дочернем процессе en/ru + длинный model-алиас): RED на стеке 132
+#            (model/ctx-маркеров нет) и RED на константных floor (ctx/comp
+#            выпадали на w47), GREEN после этого патча. Диагноз:
+#            .claude/tasks/evidence/GOLDEN-FIX-20261222-ctx/diagnosis.md
+# Upstream:  not-applicable
+# Added:     2026-12-22 (TG-DSH-GOLDEN-FIXW-20261222 node 1)
+# Rev:       2026-12-22 — ревью-фикс: пара уважает minimumMetric (comp),
+#            резерв от ширины, бюджет пары не ниже ФАКТИЧЕСКОЙ ширины её
+#            компакт-ступеней (алиас/локаль), single-line ассерты в тесте.
+
+# EF.09.2 — DSH-STATUS-ROW-MODEL-CTX. EF.09.1 сделал StatusLine единственным
+# композитором одной фикс. строки (priority notice > status > activity > data).
+# Здесь заменяющая строка перестаёт быть монолитной: слева — transient-контент
+# (flexShrink:1, truncate), справа — защищённая пара model+выбранная метрика
+# (flexShrink:0), собранная из тех же field-узлов, что data row (компактные
+# ступени + SB.08.1 + minimumMetric). Пустая пара (все status-поля выключены)
+# -> fallback на прежний full-width transient (гейт hasStatusFields EF.09.1 не
+# меняется).
+
+--- a/lib/types/screens/StatusLine.js
++++ b/lib/types/screens/StatusLine.js
+@@ -557,6 +557,21 @@
+ // animations:false (or reduced motion) swaps instantly.
+ const STATUS_SWAP_MS = 180;
+ const STATUS_SWAP_COLS = 6;
++// DSH-STATUS-ROW-MODEL-CTX (EF.09.2, invariant 8 / canon §1.8): the
++// transient content (toast / working status / activity) keeps its width-
++// derived share of the fixed row before the protected minimum pair is
++// fitted beside it. The share follows the row, not a constant: at w47 the
++// toast keeps most of the cells (the pair steps down to its compact rungs),
++// a wide row caps the reserve so the pair keeps its full form. Truncation
++// stays inherent at w47: the 26-char toast + the minimum pair + row chrome
++// overflows the 45 inner cells whichever way the split goes.
++const TRANSIENT_ROW_RESERVE_RATIO = 0.6;
++const TRANSIENT_ROW_RESERVE_MIN = 10;
++const TRANSIENT_ROW_RESERVE_MAX = 26;
++function transientRowReserve(cells) {
++    const share = Math.round(cells * TRANSIENT_ROW_RESERVE_RATIO);
++    return Math.max(TRANSIENT_ROW_RESERVE_MIN, Math.min(TRANSIENT_ROW_RESERVE_MAX, share));
++}
+ export function StatusLine({ channel, selectionActive = false, helpOpen = false, wake, fullscreen = false, statusRow = null, statusActive = false, }) {
+     const { columns } = useTerminalSize();
+     const [themeName] = useTheme();
+@@ -1014,7 +1029,7 @@
+     //   - data: the configured model/cwd/ctx row.
+     const notice = channel.notifications?.[channel.notifications.length - 1] ?? null;
+     const noticeNode = notice !== null && typeof notice.text === 'string' && notice.text !== ''
+-        ? _jsx(Box, { width: columns - 2, flexShrink: 0, flexDirection: "row", justifyContent: "flex-end", paddingLeft: 2, paddingRight: 1, overflow: "hidden", children: _jsx(Text, { color: notice.color, dimColor: !notice.color, wrap: "truncate", children: notice.text }) })
++        ? _jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", justifyContent: "flex-end", paddingLeft: 2, paddingRight: 1, overflow: "hidden", children: _jsx(Text, { color: notice.color, dimColor: !notice.color, wrap: "truncate", children: notice.text }) })
+         : null;
+     const statusVisible = statusActive && statusRow !== null && hasStatusFields;
+     const swapActivity = statusBar.activity && channel.working === true && activity !== undefined && activity.line !== '' && activity.phase !== 'idle';
+@@ -1022,6 +1037,42 @@
+         ? _jsx(ActivityLine, { activity: activity, activityFrames: channel.activityFrames, warnPct: contextPressurePct(usage, channel.contextWindow), warnDanger: (contextPressurePct(usage, channel.contextWindow) ?? 0) >= 95 })
+         : null;
+     const dataRowNode = hasStatusFields ? statusBar.compact ? (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownCompactFields, hoverProps: hoverProps }) }), showCtxBox ? (_jsx(Box, { flexShrink: 0, ...hoverProps('ctx'), children: _jsx(Text, { wrap: "truncate", children: ctxNode }) })) : null] })) : (powerlineHasContent && powerline !== undefined ? (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsxs(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: [_jsx(PowerlineChain, { segments: powerline.segments, plain: powerline.plain, sepWidth: powerline.sepWidth }), _jsx(Box, { flexShrink: 1, flexDirection: "row", overflow: "hidden", marginLeft: powerline.segments.length > 0 ? 1 : 0, children: _jsx(FieldLine, { parts: shownTailParts, hoverProps: hoverProps }) })] }), _jsx(Box, { justifyContent: "flex-end", flexShrink: 2, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownRightParts, hoverProps: hoverProps }) })] })) : (_jsxs(Box, { flexDirection: "row", justifyContent: "space-between", gap: 2, height: 1, overflow: "hidden", children: [_jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownLeftFields, hoverProps: hoverProps }) }), _jsx(Box, { justifyContent: "flex-end", flexShrink: 2, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownRightFields, hoverProps: hoverProps }) })] }))) : null;
++    // DSH-STATUS-ROW-MODEL-CTX (EF.09.2, invariant 8 / canon §1.8): the
++    // transient rows below replace the DATA row, but never the protected
++    // minimum pair — while a notice/status/activity owns the fixed cell,
++    // the pair keeps the right-hand slot. The pair reuses the SAME field
++    // nodes as the data row and honours the SAME context-metric choice
++    // (effects.json minimumMetric, SB.08.1): the chosen metric rides the
++    // pair (compactLeft when 'comp', the ctx field with its compact rung
++    // otherwise) and is fitted with minimumProtect, so it survives the
++    // width pressure the same way the data row's minimum does. The budget
++    // never drops below the pair's OWN smallest rung set (measured from the
++    // actual nodes — model alias and locale change the comp label width),
++    // so the transient share cannot squeeze the protected metric out: once
++    // fitFieldParts spends its compact rungs, its final drop pass sheds
++    // right-to-left INCLUDING protected parts, and the metric is last.
++    // height-1 cell, no wrap.
++    const minimumPairParts = [];
++    const modelPairPart = leftFields.find(part => part.key === 'model');
++    if (modelPairPart !== undefined)
++        minimumPairParts.push(modelPairPart);
++    if (protectCompMetric) {
++        const compPairPart = contextParts.find(part => part.key === 'compactLeft');
++        if (compPairPart !== undefined)
++            minimumPairParts.push(compPairPart);
++    }
++    else if (ctxNode !== undefined) {
++        minimumPairParts.push({ key: 'context', id: 'ctx', node: ctxNode, compact: ctxCompactNode });
++    }
++    const pairRungWidth = (part) => part.compact !== undefined ? textNodeWidth(part.compact) : fieldPartWidth(part);
++    const minimumPairRungWidth = minimumPairParts.length === 0
++        ? 0
++        : minimumPairParts.reduce((sum, part) => sum + pairRungWidth(part), 0) + FIELD_SEP_WIDTH * (minimumPairParts.length - 1);
++    const minimumPairBudget = Math.min(Math.max(0, rowCells - 2), Math.max(minimumPairRungWidth, rowCells - 2 - transientRowReserve(rowCells)));
++    const shownMinimumPairParts = fitFieldParts(minimumPairParts, minimumPairBudget, minimumProtect);
++    const minimumPairNode = shownMinimumPairParts.length === 0
++        ? null
++        : (_jsx(Box, { flexShrink: 0, flexDirection: "row", overflow: "hidden", children: _jsx(FieldLine, { parts: shownMinimumPairParts, hoverProps: hoverProps }) }));
+     const rowKind = noticeNode !== null
+         ? 'notice'
+         : statusVisible
+@@ -1031,13 +1082,25 @@
+                 : dataRowNode !== null
+                     ? 'data'
+                     : 'empty';
+-    const rowContent = rowKind === 'notice'
++    const transientNode = rowKind === 'notice'
+         ? noticeNode
+         : rowKind === 'status'
+             ? statusRow
+             : rowKind === 'activity'
+                 ? swapActivityNode
+-                : dataRowNode;
++                : null;
++    // DSH-STATUS-ROW-MODEL-CTX: the transient side owns the left slot
++    // (flexShrink:1 — it truncates); the protected pair keeps the right
++    // slot (flexShrink:0). Without a fitted pair (all status fields off)
++    // the swap row falls back to the pre-EF.09.2 full-width content.
++    const rowContent = rowKind === 'data' || rowKind === 'empty'
++        ? dataRowNode
++        : minimumPairNode === null || transientNode === null
++            ? transientNode
++            : (_jsxs(Box, { flexDirection: "row", gap: 2, height: 1, overflow: "hidden", width: "100%", children: [
++                _jsx(Box, { flexGrow: 1, flexShrink: 1, flexDirection: "row", overflow: "hidden", justifyContent: rowKind === 'notice' ? "flex-end" : "flex-start", children: transientNode }),
++                minimumPairNode,
++            ] }));
+     // Swap entry/exit: adjust state DURING render (not in an effect) so the
+     // first committed frame already carries the slide — the old effect-based
+     // version committed one frame at offset 0, then jumped to 6. The same

@@ -1,0 +1,623 @@
+# Goal:      HB.11.1 — DSH-SETTINGS-SPLIT: два раздела /settings вместо одного
+#            списка + тумблер примеров. Решение владельца: ДВЕ отдельные
+#            команды в меню «/» — /settings-appearance (Оформление) и
+#            /settings-system (Система), НЕ табы; /settings остаётся полным
+#            списком. Реализация: (1) LOCAL_COMMANDS += settings-appearance,
+#            settings-system; Chat.js case-ветки ставят settingsSection
+#            ('appearance'|'system') и открывают экран; закрытие сбрасывает
+#            вместе с entry-group; /effects и /settings явно держат section
+#            null. (2) Каждая хаб-группа несёт section (6 → appearance,
+#            hub-lazy → system); hubSections.js экспортирует карту
+#            HUB_GROUP_SECTION (покрывает и нативные status-bar/shortcuts/
+#            session → system). (3) Settings.js при заданном section-пропе
+#            фильтрует список до групп секции (одинаковый фильтр в focusable и
+#            entries — фокус-индексы не расходятся; group-less нативные поля
+#            (lang, fullscreen, …) относятся к system; пустая карточка
+#            отбрасывается). (4) hub.showExamples (boolean, default ON,
+#            группа hub-appearance, settings.yaml) — гейт live-демо И hint:
+#            demoLines обеих веток addField (custom + plain), focusedHint в
+#            help-bar и внутренние демо всех 9 HubCustomEntry-рядов через
+#            examples-проп; хелпер hubExamplesEnabled(values): false только
+#            при явном 'false'.
+#            (5) A10 (TG-DSH-BUGS-P2-20261221): supplemental-тумблеры без
+#            inline-консьюмера (trajectory, shortcutHint) в inline скрыты —
+#            канон STATUS-BAR §3 «помечены и спрятаны»; Settings.js получает
+#            живой fullscreen-проп из Chat, inlineDeadField() — предикат в
+#            hubSettings.js. activity НЕ скрыт: с EF.09.1 он свапается в
+#            единственный статус-ряд и рендерится в inline. Fullscreen —
+#            без изменений.
+# Family:    HB.11
+# Status:    live
+# Files:     lib/types/commands.js,
+#            lib/types/components/hubSettings.js,
+#            lib/types/hubSections.js,
+#            lib/types/screens/Chat.js,
+#            lib/types/screens/Settings.js
+# Marker:    DSH-SETTINGS-SPLIT
+# Require:   lib/types/components/hubSettings.js :: INLINE_DEAD_FIELD_PATHS
+# Require:   lib/types/screens/Settings.js :: deadInInline
+# Evidence:  TUI_BASE=<scratch stack+HB.11.1> node --test
+#            tests/settings-hub.test.js → 17 pass / 0 fail (HB.11.1(a..e)
+#            зелёные; инвариант demo-полей обновлён: hub.showExamples —
+#            исключение, сам гейт демо не несёт). Fresh pristine
+#            npm-pack + полный стек 131 патч → applied=131 failed=0, .rej=0;
+#            patch -p1 --dry-run на свежем pristine → 0 FAILED.
+# Upstream:  not-applicable
+# Added:     2026-11-06 (TG-DSH-WAVE3-20261103, node settings)
+
+--- a/lib/types/commands.js	2026-11-05 23:55:47.471479685 +0300
++++ b/lib/types/commands.js	2026-11-05 23:56:29.359567730 +0300
+@@ -43,6 +43,8 @@
+     { name: 'config', description: 'Show the dsh-tui configuration source' },
+     { name: 'reload', description: 'Reload preference files from disk and apply live' },
+     { name: 'settings', description: 'View and edit plugin settings' },
++    { name: 'settings-appearance', description: 'Appearance settings (theme, borders, effects, spinners)' },
++    { name: 'settings-system', description: 'System settings (MCP, providers, language, status bar)' },
+     { name: 'doctor', description: 'Run environment checks' },
+     { name: 'init', description: 'Create AGENTS.md in the working directory' },
+     { name: 'agents', description: 'Show subagents of this session' },
+--- a/lib/types/components/hubSettings.js	2026-11-05 23:55:55.061677216 +0300
++++ b/lib/types/components/hubSettings.js	2026-11-06 00:42:54.172041392 +0300
+@@ -81,20 +81,44 @@
+  * hub section, Статус-ряд, IS the native `status-bar` group) + the fields.
+  * Plain fields carry `demo` (a HUB_FIELD_DEMOS id); custom rows carry
+  * `custom` ({type, demoLines}) and manage their own persistence.
++ *
++ * dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: every hub group carries
++ * `section` ('appearance' | 'system') so /settings-appearance and
++ * /settings-system can filter the group list (Settings.js reads it through
++ * HUB_GROUP_SECTION, hubSections.js; the group's own field wins for hub
++ * groups, the map covers the native ones). The `section` key is render
++ * metadata only — it never persists and the seam's register() passes it
++ * through untouched.
+  */
+ export function hubSettingsSectionParts() {
+     return {
+         groups: [
+-            { id: 'hub-appearance', title: 'Appearance', descriptions: { zh: '外观', en: 'Appearance', ru: 'Внешний вид', es: 'Apariencia' } },
+-            { id: 'hub-effects', title: 'Effects', descriptions: { zh: '效果', en: 'Effects', ru: 'Эффекты', es: 'Efectos' } },
+-            { id: 'hub-theme', title: 'Theme', descriptions: { zh: '主题', en: 'Theme', ru: 'Тема', es: 'Tema' } },
+-            { id: 'hub-border', title: 'Input border', descriptions: { zh: '输入框边框', en: 'Input border', ru: 'Рамка ввода', es: 'Borde de entrada' } },
+-            { id: 'hub-spinner', title: 'Spinners', descriptions: { zh: '加载动画', en: 'Spinners', ru: 'Спиннеры', es: 'Spinners' } },
+-            { id: 'hub-progress', title: 'Progress', descriptions: { zh: '进度', en: 'Progress', ru: 'Прогресс', es: 'Progreso' } },
+-            { id: 'hub-lazy', title: 'MCP & Tools', descriptions: { zh: 'MCP 与工具', en: 'MCP & Tools', ru: 'MCP и инструменты', es: 'MCP y herramientas' } },
++            { id: 'hub-appearance', title: 'Appearance', descriptions: { zh: '外观', en: 'Appearance', ru: 'Внешний вид', es: 'Apariencia' }, section: 'appearance' },
++            { id: 'hub-effects', title: 'Effects', descriptions: { zh: '效果', en: 'Effects', ru: 'Эффекты', es: 'Efectos' }, section: 'appearance' },
++            { id: 'hub-theme', title: 'Theme', descriptions: { zh: '主题', en: 'Theme', ru: 'Тема', es: 'Tema' }, section: 'appearance' },
++            { id: 'hub-border', title: 'Input border', descriptions: { zh: '输入框边框', en: 'Input border', ru: 'Рамка ввода', es: 'Borde de entrada' }, section: 'appearance' },
++            { id: 'hub-spinner', title: 'Spinners', descriptions: { zh: '加载动画', en: 'Spinners', ru: 'Спиннеры', es: 'Spinners' }, section: 'appearance' },
++            { id: 'hub-progress', title: 'Progress', descriptions: { zh: '进度', en: 'Progress', ru: 'Прогресс', es: 'Progreso' }, section: 'appearance' },
++            { id: 'hub-lazy', title: 'MCP & Tools', descriptions: { zh: 'MCP 与工具', en: 'MCP & Tools', ru: 'MCP и инструменты', es: 'MCP y herramientas' }, section: 'system' },
+         ],
+         fields: [
+             // ── Оформление ──
++            // dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: the examples gate.
++            // Default ON; a boolean chip row in the hub-appearance group. The
++            // staged text is the draft the form carries ('true'/'false' via
++            // the format below), so hubExamplesEnabled reads the SAME text the
++            // chip shows — no second channel. Persists to settings.yaml under
++            // hub.showExamples (the schema object layer passes unknown keys
++            // through, exactly like hub.theme and the other hub.* rows).
++            {
++                path: ['hub', 'showExamples'],
++                label: 'Show examples & hints', descriptions: { zh: '显示示例与提示', en: 'Show examples & hints', ru: 'Показывать примеры и подсказки', es: 'Mostrar ejemplos y pistas' },
++                kind: 'boolean',
++                group: 'hub-appearance',
++                format: value => String(value !== false),
++                hint: 'Render the live demo rows of the focused field and the hint line under the list. Off — rows show only the value chip. Applies to both sections and every group.',
++                hintDescriptions: { zh: '聚焦字段时渲染实时示例行与列表下方的提示行。关闭 — 行只显示值。对两个分区的所有组生效。', en: 'Render the live demo rows of the focused field and the hint line under the list. Off — rows show only the value chip. Applies to both sections and every group.', ru: 'Показывать живые примеры у поля в фокусе и строку подсказки под списком. Выкл — строка поля показывает только значение. Действует в обеих секциях и во всех группах.', es: 'Muestra las filas de demostración en vivo del campo enfocado y la línea de pista bajo la lista. Apagado — las filas muestran solo el valor. Aplica a ambas secciones y a todos los grupos.' },
++            },
+             {
+                 path: ['appearance', 'powerline'],
+                 label: 'Powerline row', descriptions: { zh: 'Powerline 行', en: 'Powerline row', ru: 'Строка powerline', es: 'Fila powerline' },
+@@ -509,6 +533,34 @@
+     };
+ }
+ /**
++ * dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: resolve the showExamples gate
++ * from the hub.showExamples form draft. The form stages text ('true' /
++ * 'false'); only an explicit 'false' disables — an unset, missing or
++ * unexpected value keeps the demos on (the default-ON contract; the field
++ * format mirrors it: undefined → 'true').
++ */
++export function hubExamplesEnabled(values) {
++    return values?.showExamples !== 'false';
++}
++/**
++ * A10 (TG-DSH-BUGS-P2-20261221): supplemental-row toggles with no consumer
++ * in inline mode. StatusLine mounts the supplemental row only in fullscreen
++ * (IL.01.2: `mountSupplementalRow = fullscreen && showSupplementalRow`), and
++ * `shortcutHint` / `trajectory` are read ONLY there — offering them inline is
++ * a dead switch. Canon STATUS-BAR §3 «Настройки/хабы»: dead-in-inline
++ * toggles are marked and hidden. `activity` is deliberately NOT listed: since
++ * EF.09.1 it swaps into the single status row while working, so it renders
++ * inline. Settings.js hides these rows when the screen runs inline;
++ * fullscreen (and an unknown mode) is unchanged.
++ */
++export const INLINE_DEAD_FIELD_PATHS = ['statusBar.trajectory', 'statusBar.shortcutHint'];
++/** True for a settings field that cannot render in inline mode (see above). */
++export function inlineDeadField(field) {
++    return field !== null && typeof field === 'object'
++        && Array.isArray(field.path)
++        && INLINE_DEAD_FIELD_PATHS.includes(field.path.join('.'));
++}
++/**
+  * Write path ops into the dsh-tui settings namespace through the settings
+  * host (the same revision-fenced mutate the SettingsForm uses), with one
+  * retry on a stale-revision conflict. Resolves false when the write could
+@@ -582,28 +616,28 @@
+  * wraps the one-line row content in the screen's CardRow (borders,
+  * highlight); the entry appends its demo line(s) below while focused.
+  */
+-export function HubCustomEntry({ field, focused, channel, bump, rowSlot }) {
++export function HubCustomEntry({ field, focused, channel, bump, rowSlot, examples = true }) {
+     const custom = field.custom ?? {};
+     if (custom.type === 'theme')
+-        return _jsx(ThemeEntry, { field: field, focused: focused, bump: bump, rowSlot: rowSlot });
++        return _jsx(ThemeEntry, { field: field, focused: focused, examples: examples, bump: bump, rowSlot: rowSlot });
+     if (custom.type === 'spinner')
+-        return _jsx(SpinnerEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++        return _jsx(SpinnerEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
+     // dsh-overrides 99 (PI.08.1): input-border style preview/select.
+     if (custom.type === 'inputborder-style')
+-        return _jsx(InputBorderStyleEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++        return _jsx(InputBorderStyleEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
+     // dsh-overrides 56: the invariant-8 minimum metric row.
+     if (custom.type === 'minimumMetric')
+-        return _jsx(MinimumMetricEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++        return _jsx(MinimumMetricEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
+     // dsh-overrides 77: lazy hub — MCP & Tools section rows.
+     if (custom.type === 'lazy-toggle')
+-        return _jsx(LazyToggleEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++        return _jsx(LazyToggleEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
+     if (custom.type === 'lazy-skills')
+-        return _jsx(LazySkillsEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++        return _jsx(LazySkillsEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
+     if (custom.type === 'lazy-server')
+-        return _jsx(LazyServerEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++        return _jsx(LazyServerEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
+     if (custom.type === 'lazy-hint')
+-        return _jsx(LazyHintEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
+-    return _jsx(EffectEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++        return _jsx(LazyHintEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
++    return _jsx(EffectEntry, { field: field, focused: focused, examples: examples, channel: channel, bump: bump, rowSlot: rowSlot });
+ }
+ /**
+  * Тема: ←/→ live preview (patch-37 chain), Enter commits via setTheme.
+@@ -619,7 +653,7 @@
+  * chain is untouched: ←/→ previewTheme hot-swap, Enter commits via
+  * setTheme, focus loss reverts.
+  */
+-function ThemeEntry({ field, focused, bump, rowSlot }) {
++function ThemeEntry({ field, focused, bump, rowSlot , examples = true }) {
+     const [themeName, setTheme, previewTheme, revertTheme] = useTheme();
+     const options = React.useMemo(() => getThemeOptions(undefined), []);
+     const names = React.useMemo(() => options.map(option => option.value), [options]);
+@@ -693,7 +727,7 @@
+     // complaint). ThemePreview gates its own rows by budget; null budget
+     // renders nothing (the row alone, as before the patch).
+     const demo = budget >= 1 ? (_jsxs(React.Fragment, { children: [_jsx(ThemePreview, { palette: demoPalette, displayName: demoDisplayName, rows: budget, columns: terminal.columns }), _jsx(Box, { height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: "←/→ live preview · enter commits (theme.json)" }) })] })) : null;
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && demo !== null ? _jsx(Box, { paddingLeft: 4, flexDirection: "column", overflow: "hidden", children: demo }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples && demo !== null ? _jsx(Box, { paddingLeft: 4, flexDirection: "column", overflow: "hidden", children: demo }) : null] }));
+ }
+ /**
+  * dsh-overrides 99 (PI.08.1): input-border style row. Enter/space writes
+@@ -704,7 +738,7 @@
+  * the accent the real input frame uses, so the preview also shows the color
+  * following the theme.
+  */
+-function InputBorderStyleEntry({ field, focused, channel, bump, rowSlot }) {
++function InputBorderStyleEntry({ field, focused, channel, bump, rowSlot , examples = true }) {
+     const styleId = field.custom?.styleId ?? DEFAULT_INPUT_BORDER_STYLE;
+     const current = normalizeInputBorderStyle(channel?.appearance?.inputBorderStyle);
+     const isCurrent = current === styleId;
+@@ -733,10 +767,10 @@
+         ? [' '.repeat(18), '(no frame — the text area is borderless)', ' '.repeat(18)]
+         : inputBorderPreviewRows(styleId, 18);
+     const demo = (_jsx(Box, { flexDirection: 'column', children: rows.map((text, index) => (_jsx(Box, { height: 1, overflow: "hidden", children: _jsx(Text, { color: style.id === 'none' ? undefined : accent, dimColor: style.id === 'none', wrap: "truncate-end", children: text || ' ' }) }, index))) }));
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, overflow: "hidden", children: demo }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples ? _jsx(Box, { paddingLeft: 4, overflow: "hidden", children: demo }) : null] }));
+ }
+ /** Спиннер: ←/→ cycles the catalog (live frames), Enter writes spinner.<place>. */
+-function SpinnerEntry({ field, focused, channel, bump, rowSlot }) {
++function SpinnerEntry({ field, focused, channel, bump, rowSlot , examples = true }) {
+     const place = field.custom?.place ?? 'main';
+     const current = channel?.spinnerPrefs?.[place] ?? '';
+     const names = React.useMemo(() => ['', ...SPINNER_NAMES], []);
+@@ -777,7 +811,7 @@
+     const demo = style !== undefined
+         ? (_jsxs(Text, { children: [_jsx(Text, { color: "claude", children: style.frames.slice(0, 12).join('') }), _jsxs(Text, { dimColor: true, children: ["  ", style.frames.length, " frames · ", style.interval, "ms/frame"] })] }))
+         : _jsx(Text, { dimColor: true, children: "built-in spinner look (verb + glimmer); ←/→ — page the catalog, enter — commit" });
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: demo }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: demo }) : null] }));
+ }
+ /**
+  * Эффект: Enter/Space toggles. One host write carries BOTH the per-key
+@@ -785,7 +819,7 @@
+  * patch-33 registry semantics), so an explicit toggle must own the mode;
+  * the old hub's persistEffect did exactly this pair.
+  */
+-function EffectEntry({ field, focused, channel, bump, rowSlot }) {
++function EffectEntry({ field, focused, channel, bump, rowSlot , examples = true }) {
+     const key = field.custom?.key;
+     const on = key !== undefined && effectEnabled(key);
+     useInput((input, keyPress) => {
+@@ -807,7 +841,7 @@
+     // no animation clock while the row is focused (canon §3: a demo, not a
+     // second live effect).
+     const demo = (_jsxs(React.Fragment, { children: [_jsx(Box, { height: 1, overflow: "hidden", children: _jsx(EffectExample, { effect: key }) }), _jsx(Box, { height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: key !== undefined ? getEffectDescription(key) : '' }) })] }));
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, flexDirection: "column", children: demo }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples ? _jsx(Box, { paddingLeft: 4, flexDirection: "column", children: demo }) : null] }));
+ }
+ /**
+  * dsh-overrides 56: Minimum metric — which context metric (⚡ ctx or comp)
+@@ -819,7 +853,7 @@
+  * shows the new protected field immediately (no dead row — the setting
+  * really changes the render, canon §3).
+  */
+-function MinimumMetricEntry({ field, focused, channel, bump, rowSlot }) {
++function MinimumMetricEntry({ field, focused, channel, bump, rowSlot , examples = true }) {
+     const current = minimumMetricPref();
+     useInput((input, key) => {
+         if (!focused)
+@@ -837,7 +871,7 @@
+     // (the ⚡ percent segment vs the ⇣ warning rung), the current one
+     // highlighted — the pair the user is choosing between.
+     const demo = _jsx(MinimumMetricExample, { current: current });
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, height: 2, overflow: "hidden", children: demo }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples ? _jsx(Box, { paddingLeft: 4, height: 2, overflow: "hidden", children: demo }) : null] }));
+ }
+ /**
+  * dsh-overrides 77: lazy-toggle — manager or spot row. Enter/space flips the
+@@ -845,7 +879,7 @@
+  * loads it as homePatchPath on next start). No live MCP reload — the hint
+  * row reminds the user to restart dsh.
+  */
+-function LazyToggleEntry({ field, focused, channel, bump, rowSlot }) {
++function LazyToggleEntry({ field, focused, channel, bump, rowSlot , examples = true }) {
+     const toggleKey = field.custom?.key;
+     const cfg = readLazyConfig();
+     const on = toggleKey !== undefined && Boolean(cfg[toggleKey]);
+@@ -864,7 +898,7 @@
+     const desc = toggleKey === 'manager'
+         ? (on ? 'cordis: mode: manager (TaskGate/octa hidden behind lazy proxy)' : 'cordis: disabled: true (direct stdio)')
+         : (on ? 'cordis: ./spot/plugin.mjs insert' : 'cordis: # spot disabled (omitted)');
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: desc }) }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: desc }) }) : null] }));
+ }
+ /**
+  * dsh-overrides 77: lazy-skills toggle. Persists through presetPrefs.js
+@@ -873,7 +907,7 @@
+  * dsh-boolean-animations-rejects-whole-section drops unknown-key sections).
+  * The lazy-config.json mirror is also updated for cordis.patch.yml regen.
+  */
+-function LazySkillsEntry({ field, focused, channel, bump, rowSlot }) {
++function LazySkillsEntry({ field, focused, channel, bump, rowSlot , examples = true }) {
+     const cfg = readLazyConfig();
+     const on = cfg['lazy-skills'] !== false;
+     useInput((input, k) => {
+@@ -892,7 +926,7 @@
+         }
+     });
+     const row = (_jsxs(Box, { flexShrink: 1, children: [_jsx(Text, { color: focused ? 'suggestion' : undefined, bold: focused, children: pointer(focused) }), _jsx(Text, { bold: focused, wrap: "truncate-end", children: field.label }), _jsx(Box, { flexGrow: 1 }), _jsxs(Text, { children: [_jsx(Text, { color: focused ? 'suggestion' : 'subtle', children: "‹ " }), _jsx(Text, { color: focused ? 'suggestion' : undefined, children: on ? 'code-lazy' : 'dsh-default' }), _jsx(Text, { color: focused ? 'suggestion' : 'subtle', children: " ›" })] })] }));
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: "~/.dsh-tui/agent-preset.json (presetPrefs.js — settings.yaml has no agent-presets.default field)" }) }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: "~/.dsh-tui/agent-preset.json (presetPrefs.js — settings.yaml has no agent-presets.default field)" }) }) : null] }));
+ }
+ /**
+  * dsh-overrides 77: per-MCP-server mode cycle (always-on → lazy → off →
+@@ -901,7 +935,7 @@
+  * lazy — @yilinxiao/dsh-mcp-lazy entry (auto-activate on tool call,
+  * release on turn end); off — omitted entirely.
+  */
+-function LazyServerEntry({ field, focused, channel, bump, rowSlot }) {
++function LazyServerEntry({ field, focused, channel, bump, rowSlot , examples = true }) {
+     const name = field.custom?.name;
+     const cfg = readLazyConfig();
+     const server = name !== undefined ? cfg.servers.find(s => s.name === name) : undefined;
+@@ -921,7 +955,7 @@
+         }
+     });
+     const row = (_jsxs(Box, { flexShrink: 1, children: [_jsx(Text, { color: focused ? 'suggestion' : undefined, bold: focused, children: pointer(focused) }), _jsx(Text, { bold: focused, wrap: "truncate-end", children: field.label }), _jsx(Box, { flexGrow: 1 }), _jsxs(Text, { children: [_jsx(Text, { color: focused ? 'suggestion' : 'subtle', children: "‹ " }), _jsx(Text, { color: mode === 'always-on' ? 'success' : mode === 'lazy' ? 'suggestion' : 'inactive', bold: focused, children: mode }), _jsx(Text, { color: focused ? 'suggestion' : 'subtle', children: " ›" })] })] }));
+-    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: "enter cycles always-on → lazy → off · cordis.patch.yml regenerated" }) }) : null] }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && examples ? _jsx(Box, { paddingLeft: 4, height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: "enter cycles always-on → lazy → off · cordis.patch.yml regenerated" }) }) : null] }));
+ }
+ /** dsh-overrides 77: hint row — the restart-dsh reminder (no interaction). */
+ function LazyHintEntry({ field, focused, channel, bump, rowSlot }) {
+--- a/lib/types/hubSections.js	2026-11-05 23:55:55.061677216 +0300
++++ b/lib/types/hubSections.js	2026-11-06 00:47:38.721153584 +0300
+@@ -30,3 +30,26 @@
+ export function hubSectionById(id) {
+     return HUB_SECTIONS.find(section => section.id === id);
+ }
++/**
++ * dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: settings-group → section map
++ * ('appearance' | 'system') for the /settings-appearance and /settings-system
++ * filtered views (Settings.js). The hub groups carry their own `section`
++ * field (hubSettings.js hubSettingsSectionParts) and that field wins where
++ * present; this map covers the whole registry — the hub groups (kept here so
++ * the split stays readable in ONE place) and the native dsh-tui groups
++ * (status-bar / shortcuts / session), which are registered in plugin.js and
++ * carry no section annotation of their own. Render metadata only: nothing
++ * here persists, and HUB_SECTIONS titles above are untouched (i18n surface).
++ */
++export const HUB_GROUP_SECTION = {
++    'hub-appearance': 'appearance',
++    'hub-effects': 'appearance',
++    'hub-theme': 'appearance',
++    'hub-border': 'appearance',
++    'hub-spinner': 'appearance',
++    'hub-progress': 'appearance',
++    'hub-lazy': 'system',
++    'status-bar': 'system',
++    'shortcuts': 'system',
++    'session': 'system',
++};
+--- a/lib/types/screens/Chat.js	2026-11-05 23:55:54.936673965 +0300
++++ b/lib/types/screens/Chat.js	2026-11-06 01:14:50.208639061 +0300
+@@ -440,6 +440,11 @@
+     // dsh-overrides 46: the /effects alias opens the settings screen
+     // directly on a hub section's group (null = the plain section list).
+     const [settingsEntryGroup, setSettingsEntryGroup] = React.useState(null);
++    // dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: /settings-appearance and
++    // /settings-system open the settings list filtered to their section
++    // ('appearance' | 'system'; null = unfiltered — bare /settings and
++    // /effects stay exactly as before). Reset on close with the entry group.
++    const [settingsSection, setSettingsSection] = React.useState(null);
+     const [workspaceTargets, setWorkspaceTargets] = React.useState([]);
+     const workspaceFlowRequestRef = React.useRef(0);
+     const workspaceFlowAbortRef = React.useRef(null);
+@@ -1432,6 +1437,11 @@
+                     ? (hubSectionById(sectionArg.toLowerCase())?.group ?? null)
+                     : null;
+                 setSettingsEntryGroup(jump ?? 'hub-effects');
++                // dsh-overrides HB.11.1: /effects jumps straight INTO a group
++                // — the section filter never applies to it (group page is not
++                // filtered), and an explicit null keeps it immune to any
++                // stale section state.
++                setSettingsSection(null);
+                 setSettingsOpen(true);
+                 return true;
+             }
+@@ -1847,6 +1857,24 @@
+                 // Plugin settings screen (issue #165): opens immediately; the screen
+                 // reads sections + namespaces from the channel itself.
+                 setHelpOpen(false);
++                setSettingsSection(null);
++                setSettingsOpen(true);
++                return true;
++            }
++            // dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: the two section
++            // views of the same screen. Each opens the list filtered to its
++            // groups (Settings.js section prop; HUB_GROUP_SECTION decides
++            // which group lands where) — no tabs, no separate screen, and
++            // /settings itself stays the full unfiltered list.
++            case 'settings-appearance': {
++                setHelpOpen(false);
++                setSettingsSection('appearance');
++                setSettingsOpen(true);
++                return true;
++            }
++            case 'settings-system': {
++                setHelpOpen(false);
++                setSettingsSection('system');
+                 setSettingsOpen(true);
+                 return true;
+             }
+@@ -3532,10 +3560,13 @@
+     if (settingsOpen) {
+         // dsh-overrides 46: initialGroup lands the screen on a hub section's
+         // group (/effects alias); closing resets the entry so a later bare
+-        // /settings opens the list again.
+-        const screen = _jsx(Settings, { channel: channel, initialGroup: settingsEntryGroup === null ? null : { ns: 'dsh-tui', id: settingsEntryGroup }, onClose: () => {
++        // /settings opens the list again. dsh-overrides HB.11.1: the section
++        // filter rides the same lifecycle — set by /settings-appearance and
++        // /settings-system, cleared on close with the entry group.
++        const screen = _jsx(Settings, { channel: channel, initialGroup: settingsEntryGroup === null ? null : { ns: 'dsh-tui', id: settingsEntryGroup }, section: settingsSection, fullscreen: fullscreen, onClose: () => {
+             setSettingsOpen(false);
+             setSettingsEntryGroup(null);
++            setSettingsSection(null);
+         } });
+         return fullscreen ? screen : _jsx(AlternateScreen, { children: screen });
+     }
+--- a/lib/types/screens/Settings.js	2026-11-05 23:55:49.840541357 +0300
++++ b/lib/types/screens/Settings.js	2026-11-06 01:09:18.743883594 +0300
+@@ -11,7 +11,11 @@
+ import { SettingsForm } from '../dsh-adapter/settingsEditor.js';
+ // dsh-overrides 46: the appearance-hub rows + demo widgets (the patch-44
+ // CustomizationHub overlay moved INSIDE this screen; see hubSettings.js).
+-import { HubCustomEntry, HUB_FIELD_DEMOS } from '../components/hubSettings.js';
++// dsh-overrides HB.11.1: + hubExamplesEnabled (the hub.showExamples gate) —
++// both demo lines and the hint line read it; HUB_GROUP_SECTION filters the
++// group list for the /settings-appearance | /settings-system section views.
++import { HubCustomEntry, HUB_FIELD_DEMOS, hubExamplesEnabled, inlineDeadField } from '../components/hubSettings.js';
++import { HUB_GROUP_SECTION } from '../hubSections.js';
+ /** Pick the provider-owned translation for the active language. */
+ function pick(text, descriptions) {
+     return descriptions?.[getLang()] ?? text;
+@@ -98,7 +102,14 @@
+  * settingsEditor.ts), so the brief in-flight window and a failed save keep
+  * their `*` / badge feedback.
+  */
+-export function Settings({ channel, onClose, initialGroup = null, }) {
++export function Settings({ channel, onClose, initialGroup = null, section = null, fullscreen = true, }) {
++    // dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: `section` ('appearance' |
++    // 'system') restricts the list page to that section's groups
++    // (/settings-appearance, /settings-system). null — the full list, the
++    // bare /settings and /effects behavior unchanged. The focused-group page
++    // (initialGroup) is not filtered: a group IS its section, already chosen.
++    // A10: `fullscreen` — the live layout flag Chat passes. Unknown keeps the
++    // fullscreen default (true), so only an explicit inline layout hides rows.
+     // Explicit terminal size (not flexGrow) — the same rule SessionBrowser's
+     // root follows inside the alternate screen's fixed-height box.
+     const { columns, rows } = useTerminalSize();
+@@ -147,6 +156,23 @@
+         }
+     }
+     formsRef.current = forms;
++    // dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: the examples gate resolves
++    // the hub.showExamples draft from the live form (the same staged text the
++    // boolean chip shows), so a toggle hides the demo rows and the hint line
++    // on the next render without any second channel. Missing field or form —
++    // demos stay on (default-ON contract).
++    const showExamplesField = sections.flatMap(sec => sec.fields).find(field => field.path.join('.') === 'hub.showExamples');
++    const showExamplesForm = showExamplesField !== undefined
++        ? forms.get(sections.find(sec => sec.fields.includes(showExamplesField))?.ns)
++        : undefined;
++    const showExamplesOn = hubExamplesEnabled(showExamplesForm !== undefined
++        ? { showExamples: showExamplesForm.field(showExamplesField).text }
++        : undefined);
++    // A10 (TG-DSH-BUGS-P2-20261221): dead-in-inline supplemental toggles are
++    // hidden by the status-bar group page (canon STATUS-BAR §3: marked and
++    // hidden, not shown as no-ops). The predicate lives in hubSettings.js;
++    // `fullscreen` defaults to true, so only an explicit inline hides rows.
++    const deadInInline = (field) => fullscreen !== true && inlineDeadField(field);
+     const refresh = () => {
+         setNamespaces(host?.listNamespaces() ?? []);
+     };
+@@ -179,15 +200,31 @@
+         }
+     }, [activeGroup, activeGroupSpec]);
+     /** Focusable rows in display order for the current page. */
++    // dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: which of the two sections a
++    // group belongs to. The hub groups carry `section` on their own spec; the
++    // native groups (status-bar/shortcuts/session) resolve through
++    // HUB_GROUP_SECTION. Group-less fields (lang, fullscreen, … — the native
++    // dsh-tui rows that never got a group) count as 'system': the split is
++    // «everything appearance-tuned vs everything else», and hiding lang from
++    // /settings-system would gut the section.
++    const sectionOfGroup = (group) => group.section ?? HUB_GROUP_SECTION[group.id];
++    const fieldInSection = (field) => {
++        if (section === null)
++            return true;
++        if (field.group === undefined)
++            return section === 'system';
++        return true;
++    };
++    const groupInSection = (group) => section === null || sectionOfGroup(group) === section;
+     const focusable = activeSection !== undefined && activeGroupSpec !== undefined
+         ? activeSection.fields
+-            .filter(field => field.group === activeGroupSpec.id)
++            .filter(field => field.group === activeGroupSpec.id && !deadInInline(field))
+             .map(field => ({ kind: 'field', ns: activeSection.ns, field }))
+         : sections.flatMap(section => [
+             ...section.fields
+-                .filter(field => field.group === undefined)
++                .filter(field => field.group === undefined && fieldInSection(field))
+                 .map(field => ({ kind: 'field', ns: section.ns, field })),
+-            ...(section.groups ?? []).map(group => ({ kind: 'group', ns: section.ns, group })),
++            ...(section.groups ?? []).filter(group => groupInSection(group)).map(group => ({ kind: 'group', ns: section.ns, group })),
+         ]);
+     const effFocus = Math.min(focusIndex, Math.max(0, focusable.length - 1));
+     const focused = focusable.length === 0 ? undefined : focusable[effFocus];
+@@ -430,12 +467,15 @@
+         // below the row while focused — the focus-follow windowing counts
+         // the demo lines, so the row never scrolls itself out of view.
+         if (field.kind === 'custom') {
+-            const demoLines = isFocused ? (field.custom?.demoLines ?? 0) : 0;
++            // dsh-overrides HB.11.1: showExamples off — no demo lines reserved
++            // AND the entry itself renders none (the `examples` prop gates its
++            // internal demo), so windowing and drawing agree on the row height.
++            const demoLines = isFocused && showExamplesOn ? (field.custom?.demoLines ?? 0) : 0;
+             entries.push({
+                 key: `field:${section.ns}:${field.path.join('.')}`,
+                 lines: 1 + demoLines,
+                 focus: index,
+-                node: (_jsx(HubCustomEntry, { field: field, focused: isFocused, channel: channel, bump: bump, rowSlot: children => (_jsx(CardRow, { highlight: isFocused, children: _jsx(Box, { onClick: () => {
++                node: (_jsx(HubCustomEntry, { field: field, focused: isFocused, channel: channel, bump: bump, examples: showExamplesOn, rowSlot: children => (_jsx(CardRow, { highlight: isFocused, children: _jsx(Box, { onClick: () => {
+                                 if (mode !== 'edit')
+                                     setFocusIndex(index);
+                             }, onMouseEnter: () => {
+@@ -447,7 +487,8 @@
+         }
+         const demoId = typeof field.demo === 'string' ? field.demo : undefined;
+         const Demo = demoId !== undefined ? HUB_FIELD_DEMOS[demoId] : undefined;
+-        const demoLines = isFocused && Demo !== undefined ? (field.demoLines ?? 1) : 0;
++        // dsh-overrides HB.11.1: the same showExamples gate on the plain rows.
++        const demoLines = isFocused && showExamplesOn && Demo !== undefined ? (field.demoLines ?? 1) : 0;
+         const form = forms.get(section.ns);
+         const demoValue = form !== undefined ? form.field(field).text : '';
+         entries.push({
+@@ -461,7 +501,7 @@
+     if (activeSection !== undefined && activeGroupSpec !== undefined) {
+-        const groupFields = activeSection.fields.filter(field => field.group === activeGroupSpec.id);
++        const groupFields = activeSection.fields.filter(field => field.group === activeGroupSpec.id && !deadInInline(field));
+         entries.push({
+             key: 'card:group:top',
+             lines: 1,
+             node: (_jsx(CardTop, { title: pick(activeGroupSpec.title, activeGroupSpec.descriptions), subtitle: pick(activeSection.title, activeSection.descriptions), badges: sectionBadges(activeSection), columns: columns })),
+         });
+@@ -472,20 +513,29 @@
+         entries.push({ key: 'card:group:bottom', lines: 1, node: _jsx(CardBottom, { columns: columns }) });
+     }
+     else {
+-        sections.forEach((section, sectionIndex) => {
+-            if (sectionIndex > 0)
+-                entries.push({ key: `gap:${section.ns}`, lines: 1, node: _jsx(Text, { children: " " }) });
++        // dsh-overrides HB.11.1 — DSH-SETTINGS-SPLIT: the section views filter
++        // every section's card to its groups (the filter mirrors `focusable`
++        // exactly — focus indexes and drawn rows must never disagree); a card
++        // left with neither fields nor groups is dropped entirely.
++        let shownSections = 0;
++        sections.forEach((sec) => {
++            const secGroups = (sec.groups ?? []).filter(group => groupInSection(group));
++            const secFields = sec.fields.filter(field => field.group === undefined && fieldInSection(field));
++            if (section !== null && secGroups.length === 0 && secFields.length === 0)
++                return;
++            shownSections += 1;
++            if (shownSections > 1)
++                entries.push({ key: `gap:${sec.ns}`, lines: 1, node: _jsx(Text, { children: " " }) });
+             entries.push({
+-                key: `card:${section.ns}:top`,
++                key: `card:${sec.ns}:top`,
+                 lines: 1,
+-                node: (_jsx(CardTop, { title: pick(section.title, section.descriptions), subtitle: section.ns, badges: sectionBadges(section), columns: columns })),
++                node: (_jsx(CardTop, { title: pick(sec.title, sec.descriptions), subtitle: section !== null ? `${sec.ns} · ${section}` : sec.ns, badges: sectionBadges(sec), columns: columns })),
+             });
+-            for (const field of section.fields) {
+-                if (field.group === undefined)
+-                    addField(section, field);
++            for (const field of secFields) {
++                addField(sec, field);
+             }
+-            for (const group of section.groups ?? []) {
+-                const isFocused = focused?.kind === 'group' && focused.ns === section.ns && focused.group === group;
++            for (const group of secGroups) {
++                const isFocused = focused?.kind === 'group' && focused.ns === sec.ns && focused.group === group;
+                 const index = focusCursor;
+                 focusCursor += 1;
+                 const groupRowEvents = mode === 'edit'
+@@ -493,20 +543,20 @@
+                     : {
+                         onClick: () => {
+                             setFocusIndex(index);
+-                            activateEntry({ kind: 'group', ns: section.ns, group });
++                            activateEntry({ kind: 'group', ns: sec.ns, group });
+                         },
+                         onMouseEnter: () => {
+                             setFocusIndex(index);
+                         },
+                     };
+                 entries.push({
+-                    key: `group:${section.ns}:${group.id}`,
++                    key: `group:${sec.ns}:${group.id}`,
+                     lines: 1,
+                     focus: index,
+                     node: (_jsx(CardRow, { highlight: isFocused, children: _jsx(GroupRow, { title: pick(group.title, group.descriptions), focused: isFocused, onClick: groupRowEvents?.onClick, onMouseEnter: groupRowEvents?.onMouseEnter }) })),
+                 });
+             }
+-            entries.push({ key: `card:${section.ns}:bottom`, lines: 1, node: _jsx(CardBottom, { columns: columns }) });
++            entries.push({ key: `card:${sec.ns}:bottom`, lines: 1, node: _jsx(CardBottom, { columns: columns }) });
+         });
+         // Namespaces without a plugin-declared section are deliberately NOT
+         // listed (they used to get a read-only YAML hint; user feedback: noise).
+@@ -553,7 +603,9 @@
+     // The bottom help bar: the focused field's hint on the left (truncated
+     // first), the navigation keys pinned to the right — a truncated hint still
+     // reads, a truncated shortcut hint hides the keys nobody can guess.
+-    const focusedHint = focused?.kind === 'field' && focused.field.hint !== undefined
++    // dsh-overrides HB.11.1: hub.showExamples off — the hint line hides with
++    // the demos (one toggle silences the whole explanatory layer).
++    const focusedHint = focused?.kind === 'field' && focused.field.hint !== undefined && showExamplesOn
+         ? pick(focused.field.hint, focused.field.hintDescriptions)
+         : undefined;
+     // A field whose user layer carries a value (settings.yaml) is "customized"

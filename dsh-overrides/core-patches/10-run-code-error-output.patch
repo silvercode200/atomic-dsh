@@ -1,0 +1,41 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -1112,12 +1112,25 @@
+ 						required: true,
+ 						items: { type: "string" }
+ 					},
+-					result: { type: "json" }
++					result: { type: "json" },
++					// dsh-overrides core 10: run_code output schema declares the error shape
++					// — the failure path (core 09) returns a tool-error shape, not
++					// {logs,result}. Declare it, or the output validator rejects the
++					// call with INVALID_TOOL_OUTPUT.
++					isError: { type: "boolean" },
++					error: { type: "json" }
+ 				}
+ 			},
+ 			render: (_args, value) => {
++				// dsh-overrides core 10: the core-09 failure shape carries the
++				// message in `error`, not in `logs`/`result`.
++				if (value.isError === true) {
++					const message = value.error?.message ?? "run_code failed";
++					return [{ type: "text", text: `Error: ${message}` }];
++				}
++				const logs = Array.isArray(value.logs) ? value.logs.join("\n") : "";
+ 				const rendered = value.result === void 0 ? "" : renderValue(value.result);
+-				const parts = [value.logs.join("\n"), rendered].filter((part) => part.length > 0);
++				const parts = [logs, rendered].filter((part) => part.length > 0);
+ 				return [{
+ 					type: "text",
+ 					text: parts.length > 0 ? parts.join("\n") : "(run_code completed with no output)"
+@@ -1367,7 +1380,9 @@
+ 					const logsText = result.logs.length > 0 ? `\nCaptured output:\n${result.logs.join("\n")}` : "";
+ 					const failureMessage = `code run failed (${result.error.kind}): ${result.error.message}${logsText}`;
+ 					return {
+-						content: [{ type: "text", text: `Error: ${failureMessage}` }],
++						// dsh-overrides core 10: `logs` is a required schema property;
++						// `content` is not declared and made the validator reject the call.
++						logs: result.logs,
+ 						isError: true,
+ 						error: {
+ 							message: failureMessage,

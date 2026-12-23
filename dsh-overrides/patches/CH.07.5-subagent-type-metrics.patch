@@ -1,0 +1,408 @@
+# Goal:      Панель субагентов: тип агента, время, токены вход/исход, подсказка
+#            «+N more», тумблеры настроек (Image #13/#14).
+#            Симптом юзера: «агенты отмечены волнами по алфавиту (Image #13), а
+#            на деле в 1й волне (Image #14); пусть волны развернуты (видеть что
+#            делает КАЖДЫЙ агент); в строке +8 more подсказка по клавишам;
+#            подписывать агентов ТИПОМ (Explorer/debugger/implementer); время и
+#            токены вход/исход рядом с агентами — лучше в настройках».
+#            Реализовано: (1) строка переполнения несёт ПОДСКАЗКУ КЛАВИШИ
+#            (goal-todo-agent-more-hint + модификатор цикла — раскрывает карточки
+#            по одному агенту); (2) cards-режим панели и карточка транскрипта
+#            показывают ТИП агента, ВРЕМЯ и токены ВХОД/ИСХОД раздельно; (3) три
+#            тумблера в /settings (statusBar.subagentShowType/ShowTime/ShowTokens,
+#            по умолчанию ON), применяются live и сохраняются.
+#            ЧЕСТНО про тип: у `subagent/descriptor` НЕТ выделенного поля
+#            agentType/role (whitelist схемы: version/mode/provider/label
+#            +agentProvider/agentModel/persona/toolFilter для continuable).
+#            Источник типа — `persona` (continuable-дети), иначе best-effort label.
+#            РЕГЕН 2026-11-07 (TG-DSH-TESTGAP-20261107, фикс ревью af90d07):
+#            удалён МЁРТВЫЙ хунк @@ -608,12 +632,16 @@ (giant-line GoalTodoPanel) —
+#            его `-`-контекст был написан против ДО-CH.07.3 состояния и
+#            реджектился на каждом apply (apply-скрипт маскировал: .rej-делит +
+#            маркер-грип → счёт applied; осадок GoalTodoPanel.js.rej в live).
+#            Судьба половин хунка: (1) more-hint-половина принадлежит CH.11.2
+#            (восстановлена там с контекстом стека — НЕ дублируется здесь);
+#            (2) marginTop:1 + mixed-✓-гейт НЕ восстановлены в ЭТОМ патче:
+#            на позиции серии 119 их некуда применить — giant-line переписывают
+#            более поздние патчи (CH.07.6 @@ -650,7 +715,7 @@ побайтово ожидает
+#            ДО-CH.07.5 контекст; далее TG.17.1/CH.11.1/CH.11.2), вставка здесь
+#            ломает их fresh-apply. Корректный дом — хвост серии (CH.11.2+
+#            или новый патч), решение координатора.
+# Family:    CH.07
+# Status:    live
+# Files:     lib/types/components/GoalTodoPanel.js,
+#            lib/types/components/Chat/SubagentMessage.js,
+#            lib/types/tuiDisplayPrefs.js,
+#            lib/types/dsh-adapter/plugin.js,
+#            lib/types/dsh-adapter/channel.js,
+#            lib/types/dsh-adapter/subagents.js,
+#            lib/types/dsh-adapter/subagents.d.ts,
+#            lib/types/components/hubSettings.js,
+#            lib/types/components/SettingsExamples.js,
+#            lib/types/i18n.js
+# Marker:    DSH-SUBAGENT-TYPE-METRICS
+# Evidence:  node --test tests/subagent-type-metrics.test.mjs
+#            tests/goaltodo-header-fixes.test.mjs -> 28/28 pass, 0 fail
+#            (formatTokensIO; +N more hint; cards meta тип+in/out; тумблеры
+#            prefs/schema/hub/demo; SubagentRow subagentType+show*; persona из
+#            seeded descriptor). Маркер DSH-SUBAGENT-TYPE-METRICS присутствует
+#            в GoalTodoPanel.js (хунк cards-мета, @@ -481,23).
+#            РЕГЕН 2026-11-07: честная ручная проба patch -p1 серии (pristine
+#            scratch, 132 записи): CH.07.5 = 16/16 хунков, rc=0, 0 .rej,
+#            fuzz<=2 (4 хунка fuzz 1-2); вся серия 131/132 ok — единственный
+#            fail TH.05.1 (пре-существующий malformed: @@ -125,6 +129,17 @@
+#            header vs 14 строк тела; вне write-set этого фикса). Байт-identity
+#            GoalTodoPanel scratch(132) == live. patch-stack-lint FAIL:0;
+#            test-series-apply 38 PASS/0 FAIL (applied=133).
+# Upstream:  not-applicable
+# Added:     2026-11-03
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -10,7 +10,8 @@
+ import { t } from '../i18n.js';
+ // dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: cards mode reuses the transcript
+ // card's formatters (no second duration/token implementation to drift).
+-import { formatElapsed, formatKt } from './Chat/SubagentMessage.js';
++// dsh-overrides CH.07.5: formatTokensIO joins the shared set (in/out split).
++import { formatElapsed, formatKt, formatTokensIO } from './Chat/SubagentMessage.js';
+ // dsh-overrides TG.16.1 — DSH-SUBAGENT-ROW-FIXED-1: pure one-row projection.
+ import { projectAgentRow, subagentRowHeight } from './Chat/subagentRow.js';
+ import { modLabel } from '../utils/modifiers.js';
+@@ -481,23 +482,46 @@
+     // header counters and the card strip read the same snapshot.
+     const cardsMode = effectiveView === 'cards';
+     const cardNow = Date.now();
++    // dsh-overrides CH.07.5 — DSH-SUBAGENT-TYPE-METRICS: the per-agent metadata
++    // shown next to each agent is user-controlled in /settings (statusBar.*),
++    // defaulting ON because the user asked for it. Off hides that field without
++    // touching the row shape.
++    const showType = channel.statusBar?.subagentShowType !== false;
++    const showTime = channel.statusBar?.subagentShowTime !== false;
++    const showTokens = channel.statusBar?.subagentShowTokens !== false;
+     const agentCards = cardsMode
+         ? liveAgents.map((agent, index) => {
+             const progress = agent.todoProgress;
+             const meta = [];
++            // Leftmost fields survive the whole-or-drop width pass first:
++            // type → progress → duration → in/out tokens → total kt.
++            const type = showType && typeof agent.subagentType === 'string' && agent.subagentType !== '' ? agent.subagentType : '';
+             if (progress !== undefined && progress.total > 0)
+                 meta.push(`${progress.done}/${progress.total}`);
+-            meta.push(formatElapsed(subagentElapsedMs(agent, cardNow)));
++            if (showTime)
++                meta.push(formatElapsed(subagentElapsedMs(agent, cardNow)));
++            if (showTokens) {
++                const io = formatTokensIO(agent.tokens?.input, agent.tokens?.output);
++                if (io !== null)
++                    meta.push(io);
++            }
+             const kt = formatKt(subagentTokenTotal(agent));
+             if (kt !== null)
+                 meta.push(kt);
++            const baseLabel = agent.label || agent.description || agent.anchorTodo || '';
++            // dsh-overrides CH.07.5 — DSH-SUBAGENT-TYPE-METRICS (point C): the
++            // live step (current todo/tool) rides the SAME meta budget as the
++            // metrics, appended LAST so it drops first when the row is narrow.
++            const current = typeof agent.currentTodo === 'string' ? agent.currentTodo : '';
++            if (current !== '')
++                meta.push(current);
+             return {
+                 key: agent.agentId ?? `agent-${index}`,
+                 status: agent.status,
+                 glyph: agent.status === 'starting' ? '○' : '◐',
+-                label: agent.label || agent.description || agent.anchorTodo || '',
++                label: type !== '' ? `${type}: ${baseLabel}` : baseLabel,
+                 meta,
+-                current: typeof agent.currentTodo === 'string' ? agent.currentTodo : '',
++                current,
+             };
+         })
+         : [];
+--- a/lib/types/components/Chat/SubagentMessage.js
++++ b/lib/types/components/Chat/SubagentMessage.js
+@@ -41,6 +41,17 @@
+     const kt = Math.round((Number(total) || 0) / 1000);
+     return kt > 0 ? `${kt}kt` : null;
+ }
++/**
++ * dsh-overrides CH.07.5 — DSH-SUBAGENT-TYPE-METRICS: input/output tokens as a
++ * compact `↑<in> ↓<out>` pair in whole thousands, or null when both are zero
++ * (the field is omitted rather than rendered `↑0 ↓0`). Pure — unit-tested.
++ */
++export function formatTokensIO(input, output) {
++    const toKt = (n) => Math.round((Number(n) || 0) / 1000);
++    const i = toKt(input);
++    const o = toKt(output);
++    return i > 0 || o > 0 ? `↑${i}kt ↓${o}kt` : null;
++}
+ /** One-cell status glyph; no leading space — the card owns exactly one
+  *  gutter (its paddingLeft), and the glyph→label gap is a single cell. */
+ function statusGlyph(row) {
+@@ -108,14 +119,28 @@
+     const elapsed = subagent.completedAt
+         ? subagent.durationMs ?? subagent.completedAt - subagent.startedAt
+         : Date.now() - subagent.startedAt;
+-    // Identity: the durable descriptor label, the spawn description FIFO, then
+-    // the main-agent todo the subagent was spawned under.
+-    const label = subagent.label || subagent.description || subagent.anchorTodo || '';
++    // Identity: the structural agent type (descriptor persona) prefixes the
++    // durable descriptor label, the spawn description FIFO, then the main-agent
++    // todo the subagent was spawned under.
++    // dsh-overrides CH.07.5: type + in/out tokens are user-controlled in
++    // /settings (statusBar.*), defaulting ON.
++    const showType = subagent.showType !== false;
++    const showTime = subagent.showTime !== false;
++    const showTokens = subagent.showTokens !== false;
++    const type = showType && typeof subagent.subagentType === 'string' && subagent.subagentType !== '' ? subagent.subagentType : '';
++    const baseLabel = subagent.label || subagent.description || subagent.anchorTodo || '';
++    const label = type !== '' ? `${type}: ${baseLabel}` : baseLabel;
+     const metaFields = [];
+     const progress = subagent.todoProgress;
+     if (progress !== undefined && progress.total > 0)
+         metaFields.push({ key: 'progress', text: `${progress.done}/${progress.total}`, cells: 0 });
+-    metaFields.push({ key: 'duration', text: formatElapsed(elapsed), cells: 0 });
++    if (showTime)
++        metaFields.push({ key: 'duration', text: formatElapsed(elapsed), cells: 0 });
++    if (showTokens) {
++        const io = formatTokensIO(subagent.tokens?.input, subagent.tokens?.output);
++        if (io !== null)
++            metaFields.push({ key: 'io', text: io, cells: 0 });
++    }
+     const kt = formatKt(totalTokensOf(subagent));
+     if (kt !== null)
+         metaFields.push({ key: 'kt', text: kt, cells: 0 });
+--- a/lib/types/tuiDisplayPrefs.js
++++ b/lib/types/tuiDisplayPrefs.js
+@@ -52,6 +52,13 @@
+     timer: true,
+     subagentRows: true,
+     subagentAutoExpand: true,
++    // dsh-overrides CH.07.5 — DSH-SUBAGENT-TYPE-METRICS: per-agent metadata
++    // shown next to each subagent (cards strip + transcript card). Default ON —
++    // the user asked for тип / время / токены in/out to be visible. Off hides
++    // the field without touching the row shape.
++    subagentShowType: true,
++    subagentShowTime: true,
++    subagentShowTokens: true,
+     // dsh-overrides CH.08: the preferred subagent STRIP view, chosen in the
+     // /settings hub from labelled previews: todos | cards | fold. `subagentRows`
+     // above keeps the todos/cards split for back-compat; `subagentView` is the
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -1187,6 +1187,23 @@
+         }
+         return undefined;
+     };
++    /** dsh-overrides CH.07.5: the descriptor `persona` — the closest STRUCTURAL
++     *  agent-type signal the versioned `subagent/descriptor` event carries
++     *  (continuable children only; the schema has no agentType/role). Seeded
++     *  descriptors are not re-emitted, so the live path alone is not enough. */
++    const readSubagentPersona = (events) => {
++        if (!Array.isArray(events))
++            return undefined;
++        for (let i = events.length - 1; i >= 0; i -= 1) {
++            const event = events[i];
++            if (event?.type !== 'subagent/descriptor')
++                continue;
++            const persona = event.data?.persona;
++            if (typeof persona === 'string' && persona.trim() !== '')
++                return persona.trim();
++        }
++        return undefined;
++    };
+     /**
+      * Sync subagentStore state into ChatRows (insert/update in state.rows).
+      * Called whenever subagent state changes (spawned/completed/failed/output).
+@@ -1218,6 +1235,16 @@
+                 // landed; otherwise the existing description (tool/call FIFO
+                 // or the provider fallback), so the view layer reads one field.
+                 label: sub.label ?? sub.description ?? null,
++                // dsh-overrides CH.07.5: the structural agent "type" (descriptor
++                // persona) when the child declared one; the view prefixes it
++                // ahead of the label and hides it otherwise.
++                subagentType: sub.subagentType ?? null,
++                // dsh-overrides CH.07.5: per-surface metadata toggles ride the
++                // row so the transcript card honors /settings without needing
++                // the channel (statusBar.*; all default ON).
++                showType: state.statusBar?.subagentShowType !== false,
++                showTime: state.statusBar?.subagentShowTime !== false,
++                showTokens: state.statusBar?.subagentShowTokens !== false,
+                 anchorTodo: sub.anchorTodo ?? null,
+                 todoProgress: { done: todoStats.done, total: todoStats.total },
+                 currentTodo: todoStats.current,
+@@ -7783,6 +7810,12 @@
+                             const descriptorLabel = readSubagentLabel(child.session.events);
+                             if (descriptorLabel !== undefined)
+                                 subagentStore.patch(info.id, { label: descriptorLabel });
++                            // dsh-overrides CH.07.5: the seeded child's declared
++                            // persona is the structural agent type (continuable
++                            // children only); absent for one-shot children.
++                            const descriptorPersona = readSubagentPersona(child.session.events);
++                            if (descriptorPersona !== undefined)
++                                subagentStore.patch(info.id, { subagentType: descriptorPersona });
+                             const model = child.options?.model ?? child.options?.provider;
+                             if (model)
+                                 subagentStore.patch(info.id, { model, provider: child.options?.provider ?? info.provider });
+--- a/lib/types/dsh-adapter/subagents.js
++++ b/lib/types/dsh-adapter/subagents.js
+@@ -49,6 +49,14 @@
+             // dsh-overrides 80: durable task label — normally arrives later,
+             // with the child's `subagent/descriptor` event (onSessionEvent).
+             label: info.label,
++            // dsh-overrides CH.07.5 (DSH-SUBAGENT-TYPE-METRICS): structural
++            // agent "type". The `subagent/descriptor` schema has NO dedicated
++            // agentType/role field (whitelist: version, mode, provider, label,
++            // +agentProvider/agentModel/persona/toolFilter for continuable), so
++            // the honest source is `persona` (continuable children only),
++            // applied in onSessionEvent; one-shot children fall back to undefined
++            // and the view degrades to the durable `label`.
++            subagentType: info.subagentType,
+             output: [],
+             outputEvents: [],
+             toolCalls: [],
+@@ -137,13 +145,27 @@
+                 const label = typeof data.label === 'string' && data.label.trim() !== ''
+                     ? data.label.trim()
+                     : undefined;
+-                if (label !== undefined) {
+-                    const state = this.states.get(agentId);
+-                    if (state && state.label !== label) {
+-                        state.label = label;
+-                        this.notify();
+-                    }
++                // dsh-overrides CH.07.5: the closest STRUCTURAL agent-type
++                // signal the versioned descriptor carries is `persona` (a
++                // continuable child's declared composition). One-shot children
++                // have none — their "type" is only the free-text label.
++                const persona = typeof data.persona === 'string' && data.persona.trim() !== ''
++                    ? data.persona.trim()
++                    : undefined;
++                const state = this.states.get(agentId);
++                if (state === undefined)
++                    break;
++                let changed = false;
++                if (label !== undefined && state.label !== label) {
++                    state.label = label;
++                    changed = true;
++                }
++                if (persona !== undefined && state.subagentType !== persona) {
++                    state.subagentType = persona;
++                    changed = true;
+                 }
++                if (changed)
++                    this.notify();
+                 break;
+             }
+             case 'tool/call': {
+--- a/lib/types/dsh-adapter/subagents.d.ts
++++ b/lib/types/dsh-adapter/subagents.d.ts
+@@ -36,6 +36,12 @@
+     description: string;
+     /** Durable task label from the child's `subagent/descriptor` event. */
+     label?: string;
++    /**
++     * dsh-overrides CH.07.5: the closest STRUCTURAL agent-type signal — the
++     * descriptor's `persona` (continuable children only). One-shot children
++     * carry no type; the view falls back to `label`.
++     */
++    subagentType?: string;
+     /** Main-agent todo the subagent was spawned under (panel anchor). */
+     anchorTodo?: string;
+     /** Last valid mirrored child todo tree (depth <= 3). */
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -391,6 +391,35 @@
+                 demoLines: 2,
+                 hint: 'The first live subagent of the session expands the todo fold once (patch 27). Manual collapsing afterwards is respected.',
+             },
++            // dsh-overrides CH.07.5 — DSH-SUBAGENT-TYPE-METRICS: what a subagent
++            // row shows next to the agent. All default ON.
++            {
++                path: ['statusBar', 'subagentShowType'],
++                label: 'Subagent type label',
++                kind: 'boolean',
++                group: 'status-bar',
++                demo: 'subagentShowType',
++                demoLines: 2,
++                hint: 'Prefix each agent with its structural type when the child declares one (descriptor persona, continuable children only); otherwise the row keeps the plain label. Default on.',
++            },
++            {
++                path: ['statusBar', 'subagentShowTime'],
++                label: 'Subagent elapsed time',
++                kind: 'boolean',
++                group: 'status-bar',
++                demo: 'subagentShowTime',
++                demoLines: 2,
++                hint: 'Show the elapsed time next to each agent (frozen on completion). Default on.',
++            },
++            {
++                path: ['statusBar', 'subagentShowTokens'],
++                label: 'Subagent tokens (in/out)',
++                kind: 'boolean',
++                group: 'status-bar',
++                demo: 'subagentShowTokens',
++                demoLines: 2,
++                hint: 'Show input/output tokens separately (`↑in ↓out`) next to each agent, instead of the total only. Default on.',
++            },
+             // ── Прогресс ──
+             {
+                 path: ['hub', 'effect', 'toolProgressBars'],
+--- a/lib/types/components/SettingsExamples.js
++++ b/lib/types/components/SettingsExamples.js
+@@ -233,6 +233,18 @@
+ function SubagentAutoExpandExample() {
+     return (_jsx(OnOffExample, { onFragment: _jsx(Text, { dimColor: true, children: "the fold auto-expands on the first live subagent (once per session)" }), offFragment: _jsx(Text, { dimColor: true, children: "the fold stays collapsed — expand it manually (alt+m / ctrl+q)" }) }));
+ }
++/** dsh-overrides CH.07.5 — the per-agent metadata toggles (`subagentShowType`
++ *  / `subagentShowTime` / `subagentShowTokens`): on shows the field, off drops
++ *  it. Static fragments — no animation clock. */
++function SubagentShowTypeExample() {
++    return (_jsx(OnOffExample, { onFragment: _jsx(Text, { dimColor: true, children: "explorer: grep the panel" }), offFragment: _jsx(Text, { dimColor: true, children: "grep the panel (label only)" }) }));
++}
++function SubagentShowTimeExample() {
++    return (_jsx(OnOffExample, { onFragment: _jsx(Text, { dimColor: true, children: "◐ explorer: grep · 4s" }), offFragment: _jsx(Text, { dimColor: true, children: "◐ explorer: grep (no elapsed)" }) }));
++}
++function SubagentShowTokensExample() {
++    return (_jsx(OnOffExample, { onFragment: _jsx(Text, { dimColor: true, children: "◐ explorer: grep · ↑3kt ↓1kt" }), offFragment: _jsx(Text, { dimColor: true, children: "◐ explorer: grep · 4kt (total only)" }) }));
++}
+ /**
+  * dsh-overrides CH.08: the subagent STRIP view demo — the labelled preview of
+  * each mode (todos/cards/fold) so the user sees what the picker selects before
+@@ -277,6 +289,9 @@
+     compactThresholdRatio: CompactThresholdRatioExample,
+     subagentRows: SubagentRowsExample,
+     subagentAutoExpand: SubagentAutoExpandExample,
++    subagentShowType: SubagentShowTypeExample,
++    subagentShowTime: SubagentShowTimeExample,
++    subagentShowTokens: SubagentShowTokensExample,
+     subagentView: SubagentViewExample,
+     agentRowMode: AgentRowModeExample,
+ };
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -575,6 +575,12 @@
+                 timer: Schema.boolean().default(DEFAULT_STATUS_BAR.timer),
+                 subagentRows: Schema.boolean().default(DEFAULT_STATUS_BAR.subagentRows),
+                 subagentAutoExpand: Schema.boolean().default(DEFAULT_STATUS_BAR.subagentAutoExpand),
++                // dsh-overrides CH.07.5: per-agent metadata toggles (type /
++                // duration / in-out tokens). Default ON — the user asked for the
++                // richer card. Applied live through channel.setStatusBar.
++                subagentShowType: Schema.boolean().default(DEFAULT_STATUS_BAR.subagentShowType),
++                subagentShowTime: Schema.boolean().default(DEFAULT_STATUS_BAR.subagentShowTime),
++                subagentShowTokens: Schema.boolean().default(DEFAULT_STATUS_BAR.subagentShowTokens),
+                 // dsh-overrides CH.08: the subagent strip view enum and the
+                 // main-agent row mode enum. Schema.union (not Schema.literal —
+                 // this schemastery has no literal()).
+--- a/lib/types/i18n.js
++++ b/lib/types/i18n.js
+@@ -583,6 +583,10 @@
+     'goal-todo-view-hint': { zh: '{{mod}}：任务 → 卡片 → 折叠', en: '{{mod}}: tasks → cards → fold' },
+     // dsh-overrides 13: overflow line for mirrored subagent todos (GoalTodoPanel).
+     'goal-todo-agent-more': { zh: '+{{n}} 更多', en: '+{{n}} more' },
++    // dsh-overrides CH.07.5: the overflow line names the KEY that reveals the
++    // hidden agents — the fold key cycles the strip to `cards` (one row per
++    // live agent), so the truncated list is never a dead-end.
++    'goal-todo-agent-more-hint': { zh: '+{{n}} 更多 · {{mod}}：卡片', en: '+{{n}} more · {{mod}}: cards' },
+     'help-commands-title': { zh: '命令：', en: 'commands:' },
+     'help-scroll-hint': {
+         zh: '↑/↓ 滚动 · PgUp/PgDn 翻页 · Home/End 首尾 · Esc 关闭',

@@ -1,0 +1,146 @@
+# Goal:      WINCH blip hold: 40ms trailing debounce на resize (блип 270x59 не доходит до раскладки)
+# Family:    TR.06
+# Status:    live
+# Files:     lib/types/ink/ink.js
+# Marker:    DSH-WINCH-BLIP-HOLD
+# Evidence:  geometry-trace pid 4026402, pty 29x67: 5 кадров нарисованы 270x59, shrunk=0
+#            (два WINCH подряд 270x59 → 29x67; блип, не ресайз юзера)
+# Upstream:  not-applicable
+# Added:     2026-11-01 (TR.06.1-winch-blip-hold)
+
+# Блип WINCH: пара resize-событий (270x59 → 29x67 через несколько мс) ранее
+# применялась синхронно на каждое событие: дерево раскладывалось и рисовалось
+# в 270 колонок (переупаковка каждой строки ~4x), кадр в 59 строк выше пейна
+# 29x67. Рамка промпта стоит в хвосте кадра и попадала в переупакованные /
+# внеэкранные строки — «рамка не отрисована, пока не переключишь фокус»
+# (после фокуса — полный repaint).
+# Фикс: handleResize больше не применяет размер, а ставит trailing-таймер
+# RESIZE_DEBOUNCE_MS=40 (сброс таймера при смене цели; повтор той же цели не
+# сдвигает таймер, иначе self-heal в onRender, вызывающий handleResize каждый
+# кадр, морил бы таймер голодом при стриминге). Размер применяет flushResize
+# → applyResize. Совпавший с уже применённым размер — no-op (блип, вернувшийся
+# назад, не перерисовывается вовсе). Реальный ресайз опаздывает ≤40мс.
+# Окно «stdout новый / Yoga старый», от которого защищал прежний синхронный
+# путь, закрыто drift-check'ом onRender (live size != cached → handleResize +
+# return без отрисовки), поэтому двойного clear→paint не возникает.
+# Таймер чистится в detachForShutdown и unmount.
+# Второй рубеж (guard на высоту кадра) НЕ добавлен: в inline-режиме renderer
+# строит кадр высотой yogaHeight (renderer.js:70), а не terminalRows — короткий
+# контент и легитимный overflow (патч 70) дали бы ложные срабатывания; кадр
+# чужого размера структурно невозможен, потому что onRender использует только
+# закэшированные terminalColumns/Rows и выходит при drift.
+--- a/lib/types/ink/ink.js
++++ b/lib/types/ink/ink.js
+@@ -57,6 +57,15 @@
+     type: 'stdout',
+     content: ERASE_SCREEN + CURSOR_HOME
+ });
++// Trailing debounce for terminal resize events. A WINCH blip — two size
++// events back-to-back, 270x59 then straight back to 29x67 (geometry trace,
++// pid 4026402) — laid the tree out and painted a frame ~4x wider than the
++// pane and twice its height. The prompt frame sits in the frame tail, so it
++// landed in the rewrapped/off-screen rows and only appeared after a focus
++// toggle. Events are coalesced for this window; only the final size is
++// applied, at most 40ms after the last event.
++const RESIZE_DEBOUNCE_MS = 40;
++// DSH-WINCH-BLIP-HOLD: 40ms trailing debounce — WINCH blip must not reach layout
+ // Cached per-Ink-instance, invalidated on resize. frame.cursor.y for
+ // alt-screen is always terminalRows - 1 (renderer.ts).
+ function makeAltScreenParkPatch(terminalRows) {
+@@ -92,6 +101,10 @@
+     backFrame;
+     lastPoolResetTime = performance.now();
+     drainTimer = null;
++    // Pending debounced resize: the last requested {cols, rows} and the
++    // trailing timer that applies it (see handleResize/flushResize).
++    resizeTimer = null;
++    pendingResize = null;
+     // Every scheduled microtask carries the generation that created it. Immediate
+     // renders invalidate older trailing work before it can append an old frame.
+     renderGeneration = 0;
+@@ -319,15 +332,52 @@
+         // doesn't emit a relative move from a stale park position.
+         this.displayCursor = null;
+     };
+-    // NOT debounced. A debounce opens a window where stdout.columns is NEW
+-    // but this.terminalColumns/Yoga are OLD — any scheduleRender during that
+-    // window (spinner, clock) makes log-update detect a width change and
+-    // clear the screen, then the debounce fires and clears again (double
+-    // blank→paint flicker). useVirtualScroll's height scaling already bounds
+-    // the per-resize cost; synchronous handling keeps dimensions consistent.
++    // Trailing debounce, RESIZE_DEBOUNCE_MS. Applying every WINCH synchronously
++    // laid out and painted a frame for each event of a blip (270x59 followed
++    // immediately by 29x67), repacking every row ~4x and drawing a frame
++    // taller than the pane — the prompt frame in the frame tail never reached
++    // the screen until a focus toggle forced a repaint.
++    // The stale-dimension window the old synchronous handling guarded against
++    // stays closed by the drift check in onRender: it refuses to paint while
++    // the live stdout size differs from the cached one, so nothing is painted
++    // against the old layout during the window. Once the timer fires,
++    // applyResize re-lays-out and re-renders at the new size.
+     handleResize = () => {
+         const cols = this.options.stdout.columns || 80;
+         const rows = this.options.stdout.rows || 24;
++        // Same size already applied → nothing to do (no repaint).
++        if (cols === this.terminalColumns && rows === this.terminalRows && this.resizeTimer === null)
++            return;
++        // Same target already pending: do NOT push the timer out. onRender's
++        // drift check calls handleResize() once per frame while the live size
++        // differs from the cached one; resetting on those identical calls
++        // would starve the timer for as long as frames keep being scheduled.
++        if (this.resizeTimer !== null && this.pendingResize !== null &&
++            this.pendingResize.cols === cols && this.pendingResize.rows === rows)
++            return;
++        if (this.resizeTimer !== null) {
++            clearTimeout(this.resizeTimer);
++            this.resizeTimer = null;
++        }
++        this.pendingResize = { cols, rows };
++        this.resizeTimer = setTimeout(this.flushResize, RESIZE_DEBOUNCE_MS);
++    };
++    flushResize = () => {
++        this.resizeTimer = null;
++        const pending = this.pendingResize;
++        this.pendingResize = null;
++        if (pending === null || this.isUnmounted)
++            return;
++        // A blip that reverted to the applied size lands here as a no-op: the
++        // layout and the screen never saw it.
++        if (pending.cols === this.terminalColumns && pending.rows === this.terminalRows)
++            return;
++        this.applyResize(pending.cols, pending.rows);
++    };
++    // Apply a settled size change: sync the cache, invalidate everything laid
++    // out against the old size, then re-render (React commit runs
++    // onComputeLayout at the new dimensions, then onRender paints).
++    applyResize = (cols, rows) => {
+         // Terminals often emit 2+ resize events for one user action (window
+         // settling). Same-dimension events are no-ops; skip to avoid redundant
+         // frame resets and renders.
+@@ -1268,6 +1318,13 @@
+             clearTimeout(this.drainTimer);
+             this.drainTimer = null;
+         }
++        // Drop a pending debounced resize so it cannot re-render after the
++        // terminal has been handed back.
++        if (this.resizeTimer !== null) {
++            clearTimeout(this.resizeTimer);
++            this.resizeTimer = null;
++        }
++        this.pendingResize = null;
+         this.app?.detachForShutdown();
+         // Shutdown bypasses the normal unmount path, so release the process and
+         // stdout listeners here as well. Otherwise a SIGCONT or resize arriving
+@@ -2070,6 +2127,12 @@
+             clearTimeout(this.drainTimer);
+             this.drainTimer = null;
+         }
++        // Pending debounced resize must not fire render() on a torn-down tree.
++        if (this.resizeTimer !== null) {
++            clearTimeout(this.resizeTimer);
++            this.resizeTimer = null;
++        }
++        this.pendingResize = null;
+         // @ts-ignore -- ported CC build; type drift tolerated updateContainerSync exists in react-reconciler but not in @types/react-reconciler
+         reconciler.updateContainerSync(null, this.container, null, noop);
+         // @ts-ignore -- ported CC build; type drift tolerated flushSyncWork exists in react-reconciler but not in @types/react-reconciler

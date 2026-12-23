@@ -1,0 +1,634 @@
+# Goal:      Card/block fill defaults OFF. New process-wide gate
+#            (lib/types/cardFillMode.js, mirrors animationsMode.js): the
+#            channel's appearance apply pushes cardFill / cardFillOpacity;
+#            leaf surfaces resolve their theme tint through resolveCardFill,
+#            which returns undefined when the fill is off (default) or the
+#            opacity is 0, or an rgb() blend of the tint over the resolved
+#            app background at opacity% otherwise. The blend base chain is
+#            env DSH_TUI_BACKGROUND > appearance.background > theme.appBackground
+#            and ends in a working fallback, because every built-in palette
+#            (and 50 of 51 file themes) leaves appBackground empty:
+#            isLightThemeActive(themeName) ? '#F6F3ED' : '#000000'. With a
+#            base always present the opacity slider is live at 0–100 (25 vs
+#            100 over an empty appBackground yields different rgb() values in
+#            both light and dark). Gated surfaces: tool-card faces incl.
+#            subagent/tool-output cards. Transcript row bands (assistant/
+#            local/local-output/compact) carry NO configured band in this
+#            tree — the row `background` prop is only the key for the
+#            SELECTION highlight, which paints directly and is never gated.
+#            Hover is an affordance too: the tool-card hover tint
+#            (toolCardBackground) and selection (messageActionsBackground)
+#            bypass the gate and always paint, so pointing at a card reacts
+#            whatever the fill setting. fill=true with opacity unset resolves
+#            to 100; an explicit 0 stays 0. Settings surface: /settings →
+#            Appearance → "Block fill" (boolean) + "Fill opacity" (number,
+#            0–100, 10-step), both with live demos on the same base chain
+#            (0 / 50 / 100% render three distinct colors). Code blocks carry
+#            NO static background in this tree, so no change is needed there —
+#            tool/subagent output is a tool card and IS gated. Tolerant
+#            schema: bad values (boolean/array/object) normalize to unset
+#            instead of failing the whole dsh-tui section; an explicit unset
+#            from /settings resets the live gate.
+# Family:    TH.06
+# Status:    live
+# Files:     lib/types/cardFillMode.js, lib/types/tuiDisplayPrefs.js, lib/types/dsh-adapter/plugin.js, lib/types/dsh-adapter/channel.js, lib/types/components/MessageList.js, lib/types/components/messages/AssistantToolUseMessage.js, lib/types/components/hubSettings.js, lib/types/components/SettingsExamples.js
+# Marker:    DSH-CARD-FILL-DEFAULT-OFF
+# Evidence:  headless ink probe, both built-in palettes with appBackground ""
+#            (empty) and no env / appearance.background:
+#            resolveFillBase → '#000000' (dark), '#F6F3ED' (light);
+#            resolveCardFill 25% vs 100% → dark rgb(7,9,12) vs rgb(28,35,48),
+#            light rgb(240,240,239) vs rgb(222,231,244) — the opacity slider
+#            changes the fill. Rendered AssistantToolUseMessage (100x30,
+#            FORCE_COLOR=3): cardFill=true opacity 25 vs 100 → different
+#            background cells in both palettes. cardFill=false → ordinary
+#            card 0 background cells, selected card 32 cells, hovered card
+#            33 cells (selection and hover always visible). Schema tolerance:
+#            boolean/[]/{} → unset, 35 → 35, "150" → 100. node --check rc=0
+#            on all changed files. On + opacity unset → effective 100;
+#            explicit 0 → 0.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+# Re-anchor: 2026-11-07 (TG-DSH-FOLLOWER-REGEN-20261107). Контекст-реген
+#            патча-последователя TH.05.1. Патч был авторен под
+#            partial-TH.05.1 дерево: в тот момент TH.05.1 лежал в live
+#            только ханком 1 (spinnerUtils.js), хунки 2-10
+#            (tuiDisplayPrefs.js, hubSettings.js, SettingsExamples.js,
+#            customTheme.js) дропались и маскировались маркер-логикой
+#            apply-скрипта. После фикса TH.05.1 (коммит 5987ceb, все
+#            хунки легли) хунки этого патча дропаются сырым `patch -p1`
+#            полного стека (2 из 4 .rej стека приходились на TH.06.1).
+#            Реген контекстов с сохранением контента: +/- строки НЕ
+#            изменены (байт-в-байт, multiset-инвариант rc=0), обновлены
+#            только контекст-строки и @@ -заголовки хунков.
+#            Ре-анкор хунков:
+#            - tuiDisplayPrefs.js ханк 1 (вставка cardFill-настроек в
+#              дерево настроек): старый @@ -125,6 +125,37 → новый
+#              @@ -137,6 +137,37 — контекст подтянут к дереву после
+#              фикса TH.05.1 (сатурация-хунки TH.05.1 сдвинули строки);
+#            - SettingsExamples.js ханк 3 (регистрация CardFillExample
+#              в HUB_EXAMPLES): старый @@ -208,6 +238,8 → новый
+#              @@ -232,6 +262,8.
+#            Форма ре-анкорнутых хунков — стандартный -U3 (3 контекста
+#            до изменения / 3 после). Root-cause формы: GNU patch 2.7.6
+#            применяет ханк с fuzz = npre-npost, если пре-контекст
+#            длиннее пост-контекста (дефолт --fuzz 2, сверх — FAILED);
+#            закон подтверждён синтетикой на уникальных строках:
+#            (3,3) clean, (4,3) fuzz 1, (5,3) fuzz 2, (6,3) FAILED.
+#            Верификация: raw fresh-apply стека 134 (pristine
+#            npm-тарбелл, /tmp-скретч, без маркер-маскировки) =
+#            0 failed 0 .rej; контент-инвариант до/после IDENTICAL;
+#            smoke node --test (goaltodo-header-fixes 13/13,
+#            settings-hub 17/17) 0 fail; tests/patch-stack/
+#            test-series-apply.sh OK; patch-stack-lint FAIL:0.
+#            Live-профиль не трогался; маркеры, нумерация, PATCH-SERIES
+#            (134 записи) не менялись.
+
+--- /dev/null
++++ b/lib/types/cardFillMode.js
+@@ -0,0 +1,183 @@
++/**
++ * dsh-overrides 93 (TH.06.1) — DSH-CARD-FILL-DEFAULT-OFF: process-wide gate
++ * for the transcript's card/block fills (tool cards incl. subagent cards and
++ * tool-output surfaces). Transcript row bands are NOT gated: MessageList's
++ * `background` prop only carries the selection-highlight theme key.
++ *
++ * Mirrors animationsMode.js: the channel's appearance apply pushes the
++ * normalized settings values here, and leaf components read the module state
++ * instead of threading the channel through the render tree.
++ *
++ * Default: fill OFF — the transcript sits directly on the app background
++ * (the user's decision: no fill on subagent cards, code blocks and tool
++ * output). When ON, each surface's theme tint is mixed over the app
++ * background by `cardFillOpacity` percent (0–100) and returned as an
++ * `rgb(r,g,b)` string for Ink's backgroundColor prop.
++ *
++ * The selection and hover highlights are NOT card fills: components bypass
++ * this gate for `messageActionsBackground` / `toolCardBackground`, so a
++ * selected or hovered card stays visible with the fill off. Only the ordinary
++ * decorative card face goes through here.
++ *
++ * `cardFillVersion()` bumps on every real change so render layers can cheaply
++ * invalidate memoized rows (MemoRow shallow compare) without a per-row store
++ * subscription — useSyncExternalStore in a 30fps streaming path forces a
++ * SyncLane re-render (see hooks/useRevealVersion.js for that trap).
++ */
++import { interpolateColor, parseRGB, toRGBColor } from './components/Spinner/spinnerUtils.js';
++import { resolveAppBackground } from './tuiDisplayPrefs.js';
++import { isLightThemeActive } from './theme.js';
++
++/**
++ * Fallback blend bases for themes that leave appBackground empty (every
++ * built-in palette does, and 50 of 51 file themes): the light palette's
++ * documented warm off-white and, for dark palettes, the terminal's usual
++ * black. Without a base the opacity slider had no effect — the tint was
++ * returned unchanged at every percentage.
++ */
++const LIGHT_FALLBACK_BASE = '#F6F3ED';
++const DARK_FALLBACK_BASE = '#000000';
++
++/** Opacity used when the fill is ON and the setting is unset. */
++const IMPLICIT_ON_OPACITY = 100;
++let fillEnabled = false;
++/** Configured opacity; undefined = unset (resolves to 100 while enabled). */
++let fillOpacity;
++/**
++ * settings appearance.background, mirrored by the channel so the blend base
++ * can follow the same chain the app surface paints with: env
++ * DSH_TUI_BACKGROUND > appearance.background > theme.appBackground.
++ */
++let appearanceBackground;
++let version = 0;
++
++/**
++ * Clamp an arbitrary opacity input to an integer 0..100.
++ * Non-numeric junk yields undefined (treated as unset).
++ */
++function clampOpacity(percent) {
++    const value = typeof percent === 'number' ? percent : Number(percent);
++    if (!Number.isFinite(value))
++        return undefined;
++    return Math.max(0, Math.min(100, Math.round(value)));
++}
++
++/** Effective opacity: 0 while the fill is off, 100 when on and unset. */
++function effectiveOpacity() {
++    if (!fillEnabled)
++        return 0;
++    return fillOpacity === undefined ? IMPLICIT_ON_OPACITY : fillOpacity;
++}
++
++/** @internal channel-owned setter; also called once at boot. */
++export function setCardFill(enabled) {
++    const next = enabled === true;
++    if (next === fillEnabled)
++        return;
++    fillEnabled = next;
++    version += 1;
++}
++
++/**
++ * @internal channel-owned setter; clamps to 0..100.
++ * undefined/null records an explicit unset (100 while the fill is on).
++ */
++export function setCardFillOpacity(percent) {
++    const next = percent === undefined || percent === null
++        ? undefined
++        : clampOpacity(percent);
++    if (next === fillOpacity)
++        return;
++    fillOpacity = next;
++    version += 1;
++}
++
++/**
++ * @internal channel-owned setter for the appearance.background layer of the
++ * blend base. undefined/'' clears the override (the theme background wins).
++ */
++export function setCardFillAppearanceBackground(value) {
++    const next = typeof value === 'string' && value !== '' ? value : undefined;
++    if (next === appearanceBackground)
++        return;
++    appearanceBackground = next;
++    version += 1;
++}
++
++/** Whether the card-fill switch is on (default false). */
++export function cardFillEnabled() {
++    return fillEnabled;
++}
++
++/**
++ * The effective fill opacity, 0..100.
++ * Off → 0; on with the setting unset → 100; an explicit 0 stays 0.
++ */
++export function cardFillOpacity() {
++    return effectiveOpacity();
++}
++
++/** Monotonic change counter — a cheap memo-invalidation key. */
++export function cardFillVersion() {
++    return version;
++}
++
++/** The documented background of the active palette (light or dark). */
++function fallbackBase(themeName) {
++    return isLightThemeActive(themeName) ? LIGHT_FALLBACK_BASE : DARK_FALLBACK_BASE;
++}
++
++/**
++ * Resolve the base color the fill blends into. Follows the same precedence
++ * the app surface paints with (env DSH_TUI_BACKGROUND > appearance.background
++ * > theme.appBackground) and always yields a color: when every layer is empty
++ * (the built-in palettes leave appBackground unset) the theme's documented
++ * background is used — #F6F3ED for light palettes, #000000 for dark ones.
++ *
++ * @param themeBackground - The active theme's appBackground ('' when unset).
++ * @param themeName - The active theme name (resolves light vs dark).
++ * @returns A color string; never undefined.
++ */
++export function resolveFillBase(themeBackground, themeName) {
++    const resolved = resolveAppBackground(process.env.DSH_TUI_BACKGROUND, appearanceBackground, themeBackground);
++    return resolved !== undefined ? resolved : fallbackBase(themeName);
++}
++
++/**
++ * Blend-safe base: resolveFillBase, but an ansi color (name or palette index
++ * — the chain accepts those) has no RGB channels, so the palette's documented
++ * background stands in. Always parseable by parseRGB.
++ *
++ * @param themeBackground - The active theme's appBackground ('' when unset).
++ * @param themeName - The active theme name (resolves light vs dark).
++ * @returns An rgb()/#hex color string.
++ */
++export function resolveFillBlendBase(themeBackground, themeName) {
++    const baseColor = resolveFillBase(themeBackground, themeName);
++    return parseRGB(baseColor) === null ? fallbackBase(themeName) : baseColor;
++}
++
++/**
++ * Resolve a surface fill: the theme's tint mixed over the app background.
++ *
++ * @param themeBackground - The app background color string ('' when unset).
++ * @param tintColor - The theme's tint for the surface (rgb() / #hex / '').
++ * @param themeName - The active theme name (for the light/dark fallback base).
++ * @returns An `rgb(r,g,b)` string when the fill is on, otherwise undefined
++ *          (Ink paints no background for undefined). A non-rgb tint (ansi
++ *          name/index) is returned unchanged — there are no channels to blend.
++ */
++export function resolveCardFill(themeBackground, tintColor, themeName) {
++    const opacity = effectiveOpacity();
++    if (opacity <= 0)
++        return undefined;
++    if (typeof tintColor !== 'string' || tintColor === '')
++        return undefined;
++    const tint = parseRGB(tintColor);
++    // A non-rgb form (ansi:…) cannot be blended; pass it through untouched —
++    // Ink's ThemedBox resolves it the same way the ungated code did.
++    if (tint === null)
++        return tintColor;
++    const base = parseRGB(resolveFillBlendBase(themeBackground, themeName));
++    return toRGBColor(interpolateColor(base, tint, opacity / 100));
++}
+--- a/lib/types/tuiDisplayPrefs.js
++++ b/lib/types/tuiDisplayPrefs.js
+@@ -137,6 +137,37 @@
+ export function normalizeSaturationStyle(value) {
+     return typeof value === 'string' && SATURATION_MODES.has(value) ? value : undefined;
+ }
++// dsh-overrides 93 (TH.06.1): appearance.cardFill / cardFillOpacity schema
++// fields. Same tolerance rule as `animations` above — a failed field fails
++// the WHOLE dsh-tui section resolve, so junk normalizes to undefined instead
++// of throwing. Accepted forms: boolean/number/word for the switch, number or
++// numeric string for the percent (clamped 0..100). Both wrap Schema.any():
++// YAML `on` (boolean), arrays and objects must normalize to unset rather
++// than reject the field (and with it the whole dsh-tui section).
++const CARD_FILL_TRUE_WORDS = new Set(['true', '1', 'on', 'yes', 'enabled']);
++const CARD_FILL_FALSE_WORDS = new Set(['false', '0', 'off', 'no', 'disabled']);
++function normalizeCardFillSetting(value) {
++    if (typeof value === 'boolean')
++        return value;
++    if (typeof value === 'number')
++        return value !== 0;
++    if (typeof value === 'string') {
++        const word = value.trim().toLowerCase();
++        if (CARD_FILL_TRUE_WORDS.has(word))
++            return true;
++        if (CARD_FILL_FALSE_WORDS.has(word))
++            return false;
++    }
++    return undefined;
++}
++function normalizeCardFillOpacitySetting(value) {
++    const n = typeof value === 'number' ? value : (typeof value === 'string' ? Number(value.trim()) : NaN);
++    if (!Number.isFinite(n))
++        return undefined;
++    return Math.max(0, Math.min(100, Math.round(n)));
++}
++export const cardFillSetting = Schema.transform(Schema.any(), normalizeCardFillSetting);
++export const cardFillOpacitySetting = Schema.transform(Schema.any(), normalizeCardFillOpacitySetting);
+ /**
+  * dsh-overrides 36: resolve the app background color. Theme-first
+  * design: the theme's `appBackground` key is the usual source (the
+@@ -246,7 +277,7 @@
+  *   rgb(r,g,b), ansi256(n), ansi:name) after trim.
+  */
+ export function normalizeAppearance(value) {
+-    const normalized = { powerline: undefined, theme: undefined, inputBorder: undefined };
++    const normalized = { powerline: undefined, theme: undefined, inputBorder: undefined, cardFill: undefined, cardFillOpacity: undefined };
+     if (value === null || typeof value !== 'object' || Array.isArray(value))
+         return normalized;
+     const input = value;
+@@ -267,6 +298,13 @@
+         normalized.theme = input.theme.trim();
+     if (typeof input.inputBorder === 'string' && isValidThemeColor(input.inputBorder.trim()))
+         normalized.inputBorder = input.inputBorder.trim();
++    // dsh-overrides 93 (TH.06.1): the card-fill gate. The schema transform
++    // already normalized these; keep the same defensive shape here because
++    // setAppearance merges partial configs over the previous state.
++    if (typeof input.cardFill === 'boolean')
++        normalized.cardFill = input.cardFill;
++    if (typeof input.cardFillOpacity === 'number' && Number.isFinite(input.cardFillOpacity))
++        normalized.cardFillOpacity = Math.max(0, Math.min(100, Math.round(input.cardFillOpacity)));
+     return normalized;
+ }
+ 
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -33,7 +33,7 @@
+ import { resolveSessionCwd } from '../utils/workspaceRoot.js';
+ import { beginRestartAttempt, checkForTuiUpdate, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveTuiUpdateTarget, restartTui, updateTuiAndRestart, writeHandoffNotice } from '../update.js';
+ import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js';
+-import { animationsSetting, DEFAULT_STATUS_BAR, normalizeScrollGutter, normalizeStatusBar, normalizeToolBackground } from '../tuiDisplayPrefs.js';
++import { animationsSetting, cardFillOpacitySetting, cardFillSetting, DEFAULT_STATUS_BAR, normalizeScrollGutter, normalizeStatusBar, normalizeToolBackground } from '../tuiDisplayPrefs.js';
+ import { draftComboConflicts, effectiveComboString, parseComboDraft, setKeymapOverrides, SHORTCUT_ACTIONS, } from '../utils/keymap.js';
+ import { detectLegacyEnv, migrateLegacyDataDir, RENAMED_ENV } from '../utils/paths.js';
+ import { attachHerdrIntegration } from '../herdr.js';
+@@ -626,6 +626,13 @@
+                 // dsh-tui section resolve here.
+                 animations: animationsSetting.required(false),
+                 effects: Schema.object(Object.fromEntries(EFFECT_KEYS.map(key => [key, Schema.boolean().required(false)]))).required(false),
++                // dsh-overrides 93 (TH.06.1): card/block fill gate. Off by
++                // default — the transcript sits on the app background.
++                // Tolerant schemas (boolean/number/word, number/numeric
++                // string) so a bad user value cannot fail the whole dsh-tui
++                // section resolve (same rule as `animations` above).
++                cardFill: cardFillSetting.required(false),
++                cardFillOpacity: cardFillOpacitySetting.required(false),
+             }).required(false),
+             // dsh-overrides 35: user spinner-verb customization (top-level
+             // dsh-tui key, sibling of appearance — settings.yaml
+@@ -707,7 +714,15 @@
+             const merged = Object.keys(interactive).length > 0
+                 ? { ...settingsAppearance, effects: { ...(settingsAppearance.effects ?? {}), ...interactive } }
+                 : settingsAppearance;
+-            channel.setAppearance(merged);
++            // dsh-overrides 93 (TH.06.1): the resolved document omits an unset
++            // key, which the channel's merge would read as "no change". Send
++            // both card-fill keys explicitly (undefined = unset) so clearing a
++            // field in /settings actually resets the live gate.
++            channel.setAppearance({
++                ...merged,
++                cardFill: settingsAppearance.cardFill,
++                cardFillOpacity: settingsAppearance.cardFillOpacity,
++            });
+             // dsh-overrides 35: verb customization rides the same apply.
+             channel.setSpinnerVerbs(value.spinnerVerbs);
+             // dsh-overrides 43: per-place spinner styles.
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -59,6 +59,8 @@
+ import { setAgentViewSubagentSpinnerStyle } from '../screens/AgentView.js';
+ import { setToolCardSpinnerStyle } from '../components/ToolUseLoader.js';
+ import { setAnimationsMode, setEffectsMode } from '../animationsMode.js';
++// dsh-overrides 93 (TH.06.1): process-wide card/block fill gate.
++import { setCardFill, setCardFillAppearanceBackground, setCardFillOpacity } from '../cardFillMode.js';
+ import { SubagentActivityStore } from './subagents.js';
+ import { BackgroundJobStore, formatJobDuration } from './jobs.js';
+ import { ActivityTracker } from 'dsh-working-activity/status';
+@@ -2418,6 +2420,11 @@
+             // consumers read the process-wide registry).
+             setAnimationsMode(normalized.animations);
+             setEffectsMode(normalized.effects);
++            // dsh-overrides 93 (TH.06.1): boot-time card-fill mirror. The
++            // appearance.background layer feeds the blend base chain.
++            setCardFill(normalized.cardFill ?? false);
++            setCardFillOpacity(normalized.cardFillOpacity);
++            setCardFillAppearanceBackground(normalized.background);
+             return normalized;
+         })(),
+         // dsh-overrides 35: user spinner verbs (normalized {mode, verbs}).
+@@ -4435,7 +4442,21 @@
+             state.emit();
+         },
+         setAppearance(config) {
+-            const next = normalizeAppearance({ ...state.appearance, ...config });
++            // dsh-overrides 93 (TH.06.1): the resolved settings document drops
++            // an unset key, so the plain merge would silently keep the old
++            // card-fill values (op:'unset' never reached the live gate). These
++            // two fields are a full snapshot: an explicit own key holding
++            // undefined/null resets them, and plugin.applyAppearance always
++            // sends both keys so an absent settings value becomes reachable.
++            const base = { ...state.appearance };
++            for (const key of ['cardFill', 'cardFillOpacity']) {
++                if (config !== null && typeof config === 'object'
++                    && Object.prototype.hasOwnProperty.call(config, key)
++                    && (config[key] === undefined || config[key] === null)) {
++                    base[key] = undefined;
++                }
++            }
++            const next = normalizeAppearance({ ...base, ...config });
+             const effectsChanged = (a, b) => {
+                 const ka = Object.keys(a ?? {});
+                 const kb = Object.keys(b ?? {});
+@@ -4453,6 +4474,8 @@
+                 || next.background !== state.appearance.background
+                 || next.cwdMode !== state.appearance.cwdMode
+                 || next.sparkWidth !== state.appearance.sparkWidth
++                || next.cardFill !== state.appearance.cardFill
++                || next.cardFillOpacity !== state.appearance.cardFillOpacity
+                 || effectsChanged(next.effects, state.appearance.effects);
+             if (!changed)
+                 return;
+@@ -4462,6 +4485,11 @@
+             // effectEnabled(key) without the channel.
+             setAnimationsMode(next.animations);
+             setEffectsMode(next.effects);
++            // dsh-overrides 93 (TH.06.1): card/block fill mirror. Set before
++            // emit() so the re-render already sees the new gate values.
++            setCardFill(next.cardFill ?? false);
++            setCardFillOpacity(next.cardFillOpacity);
++            setCardFillAppearanceBackground(next.background);
+             state.emit();
+         },
+         setActivityFrames(name) {
+--- a/lib/types/components/MessageList.js
++++ b/lib/types/components/MessageList.js
+@@ -10,6 +10,9 @@
+ import { SubagentMessage } from './Chat/SubagentMessage.js';
+ import { JobCard } from './Chat/JobCard.js';
+ import { isMinimalMode } from '../minimalMode.js';
++// dsh-overrides 93 (TH.06.1): card/block fill gate (tool cards read it from
++// module state; this import only supplies the memo-invalidation counter).
++import { cardFillVersion } from '../cardFillMode.js';
+ import { noteFrameCause, noteListGeometry } from '../ink/geometry-trace.js';
+ import { getTerminalFlushTick } from '../ink/flush-tick.js';
+ import { InterruptedByUser } from './InterruptedByUser.js';
+@@ -263,6 +266,11 @@
+             return 'messageActionsBackground';
+         return undefined;
+     };
++    // dsh-overrides 93 (TH.06.1): tool cards inside rows resolve the card-fill
++    // gate from module state, which MemoRow's shallow compare cannot see — a
++    // real gate change bumps this counter, which rides every row's props and
++    // re-renders the memoized rows.
++    const cardFillEpoch = cardFillVersion();
+     // --- layout virtualization ---------------------------------------------
+     const { columns, rows: termRows } = useTerminalSize();
+     // Smooth-reveal wakeups: the scheduler's tick bumps this hook, re-running
+@@ -1064,7 +1072,7 @@
+                 else if (row.kind === 'reasoning' && smoothStreaming) {
+                     displayText = revealTextOf(`r${row.id}`, row.text, { enabled: true, active: displayStreaming });
+                 }
+-                return (_jsx(MemoRow, { rowId: row.id, kind: row.kind, text: displayText, textFull: row.kind === 'reasoning' ? row.text : undefined, executionTarget: row.executionTarget, streaming: displayStreaming, durationMs: row.durationMs, time: row.time, addMargin: addMargin, isSelected: selectedId === row.id, isExpanded: expandedRows.has(row.id), expanded: expanded, model: model, diffLayout: diffLayout, thinkingFold: thinkingFold, toolBackground: toolBackground, foldTerminalCommand: foldTerminalCommand, smoothStreaming: smoothStreaming, fresh: row.fresh === true, revealVersion: revealVersion, activityFrames: activityFrames, background: rowBackground(row.id), toolCallId: tool?.callId, toolName: tool?.name, toolArgsText: tool?.argsText, toolArgsFull: tool?.argsFull, toolStatus: tool?.status, toolResultText: tool?.resultText, toolResultFull: tool?.resultFull, toolErrorText: tool?.errorText, toolFootnote: failureHintRowId === row.id ? failureHint : undefined, toolCallView: tool?.callView, toolResultView: tool?.resultView, toolStartedAt: tool?.startedAt, toolDurationMs: tool?.durationMs, subagent: subagent, job: job, onToggleRow: onToggleRow, onToggleStreamView: onToggleStreamView, streamViewToggled: streamViewToggledRows.has(row.id), onOpenSubagent: onOpenSubagent, onOpenJobs: onOpenJobs, onOpenFile: onOpenFile, setRowRef: setRowRef }, row.id));
++                return (_jsx(MemoRow, { rowId: row.id, kind: row.kind, text: displayText, textFull: row.kind === 'reasoning' ? row.text : undefined, executionTarget: row.executionTarget, streaming: displayStreaming, durationMs: row.durationMs, time: row.time, addMargin: addMargin, isSelected: selectedId === row.id, isExpanded: expandedRows.has(row.id), expanded: expanded, model: model, diffLayout: diffLayout, thinkingFold: thinkingFold, toolBackground: toolBackground, foldTerminalCommand: foldTerminalCommand, smoothStreaming: smoothStreaming, fresh: row.fresh === true, revealVersion: revealVersion, activityFrames: activityFrames, background: rowBackground(row.id), cardFillEpoch: cardFillEpoch, toolCallId: tool?.callId, toolName: tool?.name, toolArgsText: tool?.argsText, toolArgsFull: tool?.argsFull, toolStatus: tool?.status, toolResultText: tool?.resultText, toolResultFull: tool?.resultFull, toolErrorText: tool?.errorText, toolFootnote: failureHintRowId === row.id ? failureHint : undefined, toolCallView: tool?.callView, toolResultView: tool?.resultView, toolStartedAt: tool?.startedAt, toolDurationMs: tool?.durationMs, subagent: subagent, job: job, onToggleRow: onToggleRow, onToggleStreamView: onToggleStreamView, streamViewToggled: streamViewToggledRows.has(row.id), onOpenSubagent: onOpenSubagent, onOpenJobs: onOpenJobs, onOpenFile: onOpenFile, setRowRef: setRowRef }, row.id));
+             }), bottomPad > 0 && _jsx(Box, { height: bottomPad, flexShrink: 0 })] }));
+ }
+ /** Load-earlier / show-previous divider row with a mouse hover tint — the
+@@ -1100,6 +1108,8 @@
+     }, [onOpenSubagent, subagent]);
+     // compact 摘要折叠行 hover 轻指示（∴ 提亮，不刷背景）。
+     const [compactHovered, setCompactHovered] = useState(false);
++    // `background` is a theme KEY (selection highlight only — rowBackground
++    // returns it solely for the selected row); Ink's ThemedBox resolves it.
+     switch (kind) {
+         case 'user':
+             return (_jsx(Box, { flexDirection: "column", ref: ref, children: _jsx(UserPromptMessage, { text: text, addMargin: addMargin, isSelected: isSelected }) }));
+--- a/lib/types/components/messages/AssistantToolUseMessage.js
++++ b/lib/types/components/messages/AssistantToolUseMessage.js
+@@ -5,6 +5,8 @@
+ // dsh-overrides 35: running terminal-card title shimmer (tools-verbs).
+ import { getTheme } from '../../theme.js';
+ import { parseRGB } from '../Spinner/spinnerUtils.js';
++// dsh-overrides 93 (TH.06.1): card/block fill gate.
++import { resolveCardFill } from '../../cardFillMode.js';
+ import { breathingColor, effectEnabled } from '../../animationsMode.js';
+ // dsh-overrides 41: measurable-tool progress (curl/wget/tqdm).
+ import { parseToolProgress, toolProgressCells } from '../../toolProgress.js';
+@@ -445,10 +447,26 @@
+     const [hovered, setHovered] = React.useState(false);
+     const interactive = onClick !== undefined;
+     const hoverTint = interactive && hovered && !isSelected;
++    // dsh-overrides 93 (TH.06.1): only the ORDINARY card face goes through the
++    // fill gate — off by default (the card sits on the app background); when
++    // on, the tint is blended over the resolved app background. Selection and
++    // hover are UI affordances, not decoration: they always paint the raw theme
++    // tint, so the pointer always gets a visible reaction whatever the gate.
++    const fillTint = isSelected
++        ? 'messageActionsBackground'
++        : hoverTint
++            ? 'toolCardBackground'
++            : ordinaryBackground;
++    const cardFillPalette = getTheme(titleThemeName);
++    const cardBackground = fillTint === undefined
++        ? undefined
++        : isSelected || hoverTint
++            ? cardFillPalette[fillTint]
++            : resolveCardFill(cardFillPalette.appBackground, cardFillPalette[fillTint], titleThemeName);
+     return (_jsx(Box, { ref: viewportRef, flexDirection: "row", justifyContent: "space-between", marginTop: addMargin ? 1 : 0, width: "100%", maxWidth: columns, onClick: onClick,
+         // Only selection paints a highlight; the configured treatment applies
+         // to an ordinary card. Diff line tints stay - they are content, not chrome.
+-        backgroundColor: isSelected ? 'messageActionsBackground' : hoverTint ? 'toolCardBackground' : ordinaryBackground, onMouseEnter: interactive ? () => setHovered(true) : undefined, onMouseLeave: interactive ? () => setHovered(false) : undefined, children: _jsxs(Box, { flexDirection: "column", flexGrow: 1, children: [_jsxs(Box, { flexDirection: "row", flexWrap: "nowrap", minWidth: minWidth, children: [_jsx(ToolUseLoader, { shouldAnimate: isRunning, isUnresolved: isRunning, isError: isError, toolName: tool.name }), _jsx(Box, { flexShrink: 1, minWidth: 0, children: _jsx(HeaderTitle, { name: name, title: headerTitle, isTerminal: headerIsTerminal, folded: foldedHeader, displayArgs: displayArgs, shownArgs: shownArgs, argsLanguage: argsLanguage, nameColor: toolNameColor(tool.name), filePath: filePath, onOpenFile: onOpenFile, titleColor: terminalTitleColor }) }), !isRunning && (_jsx(Box, { flexWrap: "nowrap", children: _jsx(Text, { dimColor: !hovered, children: elapsedText }) })), hovered && (_jsx(Box, { flexShrink: 0, children: _jsx(Text, { dimColor: true, children: isExpanded ? '▴' : '▾' }) }))] }), toolProgress !== undefined ? (_jsxs(Box, { paddingLeft: 1, flexDirection: "row", children: [
++        backgroundColor: cardBackground, onMouseEnter: interactive ? () => setHovered(true) : undefined, onMouseLeave: interactive ? () => setHovered(false) : undefined, children: _jsxs(Box, { flexDirection: "column", flexGrow: 1, children: [_jsxs(Box, { flexDirection: "row", flexWrap: "nowrap", minWidth: minWidth, children: [_jsx(ToolUseLoader, { shouldAnimate: isRunning, isUnresolved: isRunning, isError: isError, toolName: tool.name }), _jsx(Box, { flexShrink: 1, minWidth: 0, children: _jsx(HeaderTitle, { name: name, title: headerTitle, isTerminal: headerIsTerminal, folded: foldedHeader, displayArgs: displayArgs, shownArgs: shownArgs, argsLanguage: argsLanguage, nameColor: toolNameColor(tool.name), filePath: filePath, onOpenFile: onOpenFile, titleColor: terminalTitleColor }) }), !isRunning && (_jsx(Box, { flexWrap: "nowrap", children: _jsx(Text, { dimColor: !hovered, children: elapsedText }) })), hovered && (_jsx(Box, { flexShrink: 0, children: _jsx(Text, { dimColor: true, children: isExpanded ? '▴' : '▾' }) }))] }), toolProgress !== undefined ? (_jsxs(Box, { paddingLeft: 1, flexDirection: "row", children: [
+                         _jsx(Text, { color: "claude", children: "⤓ " }),
+                         _jsx(Text, { color: toolProgress.percent !== undefined && toolProgress.percent >= 100 ? 'success' : 'claude', children: toolProgressCells(toolProgress, 8).fill }),
+                         _jsx(Text, { dimColor: true, children: [toolProgressCells(toolProgress, 8).track, toolProgress.percent !== undefined ? ` ${toolProgress.percent}%` : '', toolProgress.speed !== undefined ? ` · ${toolProgress.speed}` : '', ` · ${toolProgress.kind} (итог)`] })
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -127,6 +127,30 @@
+                 ],
+                 hint: 'The LIVE42-wave gate: full — everything on (except opt-in sparklines), custom — each Effects toggle decides, off — fully static. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION takes precedence.',
+             },
++            // dsh-overrides 93 (TH.06.1): card/block fill — off by default so
++            // subagent cards, code blocks and tool output sit on the app
++            // background; opacity mixes the theme tint over it when on.
++            {
++                path: ['appearance', 'cardFill'],
++                label: 'Block fill',
++                kind: 'boolean',
++                group: 'hub-appearance',
++                demo: 'cardFill',
++                demoLines: 2,
++                format: value => String(value === true),
++                hint: 'Fill subagent cards, code blocks and tool output with the theme tint. Off by default — the transcript stays on the app background. Applied live.',
++            },
++            {
++                path: ['appearance', 'cardFillOpacity'],
++                label: 'Fill opacity',
++                kind: 'number',
++                group: 'hub-appearance',
++                demo: 'cardFillOpacity',
++                demoLines: 1,
++                format: value => String(typeof value === 'number' ? value : 0),
++                parse: parseCardFillOpacity,
++                hint: 'How strongly the block fill tints over the app background, 0–100 (10-step). 0 — no fill. Applied live.',
++            },
+             // ── Тема ──
+             {
+                 path: ['hub', 'theme'],
+@@ -424,6 +448,21 @@
+     const step = delta === 0 ? 0 : delta > 0 ? 1 : -1;
+     return list[(base + step + list.length * 2) % list.length];
+ }
++/**
++ * dsh-overrides 93 (TH.06.1): parse() for appearance.cardFillOpacity — the
++ * field is a number draft in a 10-step scale; blank clears (unset → 0), junk
++ * is rejected (the editor keeps the draft open), in-range values snap to the
++ * nearest step and are clamped to 0..100.
++ */
++function parseCardFillOpacity(text) {
++    const trimmed = text.trim();
++    if (trimmed === '')
++        return { kind: 'clear' };
++    const value = Number(trimmed);
++    if (!Number.isFinite(value))
++        return undefined;
++    return { kind: 'set', value: Math.max(0, Math.min(100, Math.round(value / 10) * 10)) };
++}
+ /** parse() for color text fields: only valid customTheme color forms pass. */
+ function parseThemeColor(text) {
+     const trimmed = text.trim();
+--- a/lib/types/components/SettingsExamples.js
++++ b/lib/types/components/SettingsExamples.js
+@@ -4,6 +4,7 @@
+ import { stringWidth } from '../ink/stringWidth.js';
+ import { isValidThemeColor } from '../customTheme.js';
+ import { subCells } from '../tuiDisplayPrefs.js';
++import { resolveFillBlendBase } from '../cardFillMode.js';
+ import { sparkline } from '../sparkline.js';
+ import { parseRGB, interpolateColor, toRGBColor } from './Spinner/spinnerUtils.js';
+ // dsh-overrides 65: settings/effects self-documenting examples. Every hub
+@@ -104,6 +105,35 @@
+                     ? (_jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { backgroundColor: palette.appBackground, children: "          " }), _jsx(Text, { dimColor: true, children: " theme background (appBackground)" })] }))
+                     : (_jsx(Text, { wrap: "truncate-end", children: [_jsx(Text, { dimColor: true, children: "(transparent — the terminal's own background; themes may leave appBackground unset)" })] })) })] }));
+ }
++/**
++ * dsh-overrides 93 (TH.06.1): the static stand-in for the card-fill blend —
++ * tint (toolCardBackgroundDim) over the resolved app background at `pct`%.
++ * Mirrors cardFillMode.resolveCardFill's math (same env > settings > theme
++ * base chain, including the light/dark fallback base when the theme leaves
++ * appBackground empty); falls back to the raw tint when either side is not an
++ * rgb()/hex color (the same pass-through the runtime does).
++ */
++function blendFill(palette, pct, themeName) {
++    const tint = parseRGB(palette.toolCardBackgroundDim);
++    const base = parseRGB(resolveFillBlendBase(palette.appBackground, themeName));
++    if (tint === null)
++        return palette.toolCardBackgroundDim;
++    return toRGBColor(interpolateColor(base, tint, pct / 100));
++}
++/** appearance.cardFill — a tinted card face vs the transparent treatment. */
++function CardFillExample() {
++    const palette = usePalette();
++    const [themeName] = useTheme();
++    return (_jsx(OnOffExample, { onFragment: (_jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { backgroundColor: blendFill(palette, 60, themeName), children: "        " }), _jsx(Text, { dimColor: true, children: " tinted cards / blocks / tool output" })] })), offFragment: (_jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { children: "        " }), _jsx(Text, { dimColor: true, children: " transparent — the app background shows through" })] })) }));
++}
++/** appearance.cardFillOpacity — the 0 / 50 / 100% tint scale. */
++function CardFillOpacityExample({ value }) {
++    const palette = usePalette();
++    const [themeName] = useTheme();
++    const n = Number(value);
++    const pct = Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n / 10) * 10)) : 0;
++    return (_jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { backgroundColor: blendFill(palette, 0, themeName), children: "    " }), _jsx(Text, { backgroundColor: blendFill(palette, 50, themeName), children: "    " }), _jsx(Text, { backgroundColor: blendFill(palette, 100, themeName), children: "    " }), _jsx(Text, { dimColor: true, children: `  0 · 50 · 100% over the app background (current ${pct}%)` })] }));
++}
+ /** appearance.animations — what each mode does to the input frame. */
+ function AnimationsExample({ value }) {
+     const palette = usePalette();
+@@ -232,6 +262,8 @@
+     background: BackgroundExample,
+     animations: AnimationsExample,
+     saturation: SaturationExample,
++    cardFill: CardFillExample,
++    cardFillOpacity: CardFillOpacityExample,
+     inputBorder: InputBorderExample,
+     ctxBarMode: CtxBarModeExample,
+     cwdMode: CwdModeExample,

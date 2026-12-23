@@ -1,0 +1,74 @@
+# Goal:      dsh-overrides 87 — карточка субагента в транскрипте имеет высоту
+#            1 или 2 строки по содержимому: вторая строка (current sub-task /
+#            last tool name) опускается, когда её нет, вместо пробела-' '
+#            заглушки. MessageList повторяет это в height-сигнатуре (1 или 2),
+#            поэтому между карточками не остаётся лишних пустых строк.
+# Family:    TG.14
+# Status:    live
+# Files:     lib/types/components/Chat/SubagentMessage.js,
+#            lib/types/components/MessageList.js
+# Marker:    DSH-SUBAGENT-CARD-DYNAMIC
+# Evidence:  TG-DSH-SUBAGENT-CARD-DUP-20261028; дефект (2): пустые строки
+#            между карточками — SubagentMessage `secondLine || ' '` +
+#            MessageList signature `push(2)`.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+--- a/lib/types/components/Chat/SubagentMessage.js
++++ b/lib/types/components/Chat/SubagentMessage.js
+@@ -3,9 +3,12 @@
+ import { Box, Text, useAnimationFrame, useTerminalSize } from '../../ui.js';
+ import { stringWidth } from '../../ink/stringWidth.js';
+ // dsh-overrides 82 — DSH-SUBAGENT-CARD-COMPACT: the transcript card is a
+-// fixed TWO-row block — header + current sub-task — identical in running and
+-// settled state. Per-chunk stream updates therefore never change the row
+-// height (MessageList's subagent signature is a constant too).
++// two-row block — header + current sub-task — identical in running and
++// settled state.
++// dsh-overrides 87 — DSH-SUBAGENT-CARD-DYNAMIC: the second row exists only
++// when it has content (current sub-task or last tool name). Cards without
++// either are 1 row tall; MessageList mirrors this in its height signature so
++// the transcript never reserves a blank placeholder line.
+ // dsh-overrides 53: header width governance is retained: the header keeps a
+ // cell budget, metadata is whole-or-dropped and ` · ` separators sit only
+ // between rendered fields; 82 compacts those fields and clips only the label.
+@@ -138,13 +141,14 @@
+         headerChildren.push(_jsx(Text, { dimColor: true, children: HEADER_SEP }, `sep-${field.key}`));
+         headerChildren.push(_jsx(Text, { dimColor: true, wrap: "truncate", children: field.text }, `meta-${field.key}`));
+     }
+-    // Second row content: current sub-task → last tool name (no arguments) →
+-    // blank. A blank line is a single space so ink still paints the row.
++    // Second row content: current sub-task → last tool name (no arguments).
++    // dsh-overrides 87: when both are absent the row is omitted entirely — the
++    // card is 1 row tall, not a header plus a blank placeholder line.
+     const lastTool = subagent.toolCalls[subagent.toolCalls.length - 1];
+     const currentTodo = subagent.currentTodo ?? null;
+     const secondLine = currentTodo !== null ? currentTodo : lastTool?.name ?? '';
+     const secondIsTool = currentTodo === null && lastTool !== undefined;
+     // Click opens the detail scene; hover only lifts the status glyph to the
+     // brand colour (the transcript stays quiet).
+-    return _jsxs(Box, { flexDirection: "column", marginTop: addMargin ? 1 : 0, paddingLeft: 2, ref: viewportRef, onClick: onClick, onMouseEnter: clickable ? () => setHovered(true) : undefined, onMouseLeave: clickable ? () => setHovered(false) : undefined, children: [_jsx(Box, { flexDirection: "row", children: headerChildren }), _jsx(Text, { dimColor: secondIsTool, wrap: "truncate", children: secondLine || ' ' })] });
++    return _jsxs(Box, { flexDirection: "column", marginTop: addMargin ? 1 : 0, paddingLeft: 2, ref: viewportRef, onClick: onClick, onMouseEnter: clickable ? () => setHovered(true) : undefined, onMouseLeave: clickable ? () => setHovered(false) : undefined, children: [_jsx(Box, { flexDirection: "row", children: headerChildren }), secondLine !== '' && _jsx(Text, { dimColor: secondIsTool, wrap: "truncate", children: secondLine })] });
+ }
+--- a/lib/types/components/MessageList.js
++++ b/lib/types/components/MessageList.js
+@@ -140,12 +140,13 @@
+             break;
+         }
+         case 'subagent':
+-            // dsh-overrides 82 — DSH-SUBAGENT-ROW-HEIGHT: the compact card is a
+-            // FIXED two-row block in every state (running, settled, failed), so
+-            // its height input is the constant 2, not the stream counters.
+-            // Keying on outputLines/toolCalls made every chunk a signature
+-            // change → height re-measure → remount churn on the live card.
+-            signatureScratch.push(2);
++            // dsh-overrides 82 — DSH-SUBAGENT-ROW-HEIGHT: the compact card is
++            // two rows (header + current sub-task/tool).
++            // dsh-overrides 87 — DSH-SUBAGENT-CARD-DYNAMIC: the second row is
++            // omitted when it has no content, so the height input is 1 or 2.
++            // It still excludes stream counters (outputLines) — keying on those
++            // made every chunk a signature change → remount churn.
++            signatureScratch.push((row.subagent?.currentTodo ?? '') !== '' || (row.subagent?.toolCalls?.length ?? 0) > 0 ? 2 : 1);
+             break;
+         case 'compact':
+             // Folded one-liner vs full summary text.

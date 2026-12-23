@@ -1,0 +1,160 @@
+DSH video evidence — live SOC termseer recording (stack 144)
+
+Task: TG-DSH-VIDEO-20261223 (node vid,testing), 2026-12-23.
+Repo: deepseek_harness, branch public-clean, base HEAD 77c2961;
+patch stack 144 (dsh-tui v0.10.0-beta.4+p144), golden gate GREEN
+(program_job_20261223T005403314964Z, 21/0/0/0, 4686.4 s).
+
+Recording shows a live dsh TUI session driven by the local fake model
+(SCENARIO:tools): boot with logo -> user prompt -> thinking -> three tool cards
+(Bash, Read, Write, all successful) -> final answer -> input frame and
+status row. Captured via SOC termseer lane only; no direct dsh/TUI on Zorin
+outside SOC lane; live ~/.dsh was not edited.
+
+ARTIFACTS (relative to this dir)
+- cast                        53 906 B  asciinema v2 cast (28 lines: header + 27 changed-frame events)
+- cast.mp4                   145 810 B  H.264 yuv420p 444x820, 12 fps, 15.0 s (180 video frames), from frames/ + tick timings
+- frames/  (27 files)         48 978 B  unique screens 0000.txt..0026.txt, 50 cols x 47 rows
+- meta.jsonl                  16 392 B  raw per-tick recorder metadata (67 ticks, 200 ms interval)
+- frames.jsonl                16 524 B  per-tick metadata enriched with frame_file (timeline in JSONL)
+- summary.json                   217 B  recorder aggregate
+- timeline.txt                 1 338 B  compact changed-frame timeline
+- stream-timings.json          2 559 B  fake-llm log entries for this run (durations, usage, stop_reason)
+- stream-log-excerpt.jsonl     2 684 B  raw fake-llm log lines used for timings
+- program.yaml                 1 225 B  SOC termseer program used for the run
+- program-result.json         64 340 B  full socctl program --json result (status: pass, 18/18 steps pass)
+- detector.py                  1 767 B  detector script (11 checks, all PASS)
+- before/                      632 KB   copies of pre-existing artifacts used for before/after + manifest.json
+
+summary.json:
+  {"frames": 67, "duration_s": 13.167, "changed_frames": 27,
+   "blank_ratio_min": 0.1915, "blank_ratio_max": 1.0,
+   "last_nonempty_row_min": -1, "last_nonempty_row_max": 46,
+   "gap_under_status_row_max": 47}
+
+KEY NUMBERS
+- duration 13.167 s (> 5 s criterion); 67 ticks; 27 changed frames / unique screens.
+- 27 changed ticks, changed_rows = 1..42 (avg 12.0 rows per change).
+- blank_ratio = 0.1915..0.8462 for normal frames; max 1.0 is one startup tick
+  (i=13, 2.624 s, frame 0001.txt = 47 blank rows) while dsh clears the terminal
+  before first paint; lasts 0.2 s in cast/mp4.
+- last_nonempty_row: -1 only at that blank tick; 6 on initial shell prompt
+  (rows_total 41); 46 on all dsh frames (rows_total 47).
+- gap under status row: 0 on every dsh frame (i>=14); 34 on initial shell
+  prompt frame; 47 on blank clear tick.
+- final status row: "✦ fake-sonnet  ❯  ⚡ 5%  max · comp 118k left".
+- detector (detector.py, run inside SOC program and locally): 11/11 PASS —
+  frames >=10, changed >=10, duration >5 s, cast >5 lines, cast bytes >0,
+  final text, Bash, Read, Write, no UNKNOWN_TOOL, Thinking.
+
+GEOMETRY
+Requested: user geometries w47x43 plus wide ~w124 or w80.
+Actual stand: headless zellij tab with fixed 50-column window. Pane 0 (SOC term)
+starts 25x48; "zellij action toggle-fullscreen --pane-id $ZELLIJ_PANE_ID"
+expands it to 50 cols x 48 rows; stty size in pane reports "47 50" (rows x cols);
+dsh frames are 50 cols x 47 rows.
+- w80 / w124: NOT verified — local headless zellij window fixed at 50 columns,
+  resize cannot grow pane beyond it; not tested on Colab VM in this task.
+- w47x43: NOT verified exactly — closest reachable local pane is 50x47
+  (3 cols wider, 4 rows taller). Recorded honestly as 50x47.
+mp4 renders the 50x47 grid at 444x820 px (DejaVu Sans Mono 14 pt). cast header
+width=221 is the length of the long initial shell command line (pane wraps it
+in terminal; frame capture keeps it on one line).
+
+STREAM TIMINGS (stream-timings.json)
+Fake-llm server log for this run (2026-12-23T03:04:57Z..03:05:00Z):
+  session 0046d70e8675 | short | 2/2 | end_turn | 1815 ms | in 850  out 220 | cache_read 0    | cc 0   | 03:04:57.313
+  session c1653da24343 | tools | 3/6 | tool_use | 1989 ms | in 2100 out 950 | cache_read 1600 | cc 400 | 03:04:57.485
+  session c1653da24343 | tools | 4/6 | tool_use |  278 ms | in 2900 out 950 | cache_read 1600 | cc 400 | 03:04:57.950
+  session c1653da24343 | tools | 5/6 | tool_use |  682 ms | in 3700 out 950 | cache_read 1600 | cc 400 | 03:04:58.723
+  session c1653da24343 | tools | 6/6 | end_turn | 1264 ms | in 4500 out 950 | cache_read 1600 | cc 400 | 03:05:00.062
+- tools session: 4 logged responses (segments 1-2 complete inside first
+  response, logged segments_done=3), sum response duration 4213 ms, wall span
+  first..last completion 2577 ms; input_tokens grows 2100 -> 2900 -> 3700 -> 4500
+  (+800 per tool_result).
+- auxiliary request 0046d70e8675 (short, 1815 ms) is dsh-tui's own short model
+  call, not the tools scenario.
+- Program step timings (program-result.json): dsh boot visible 2672 ms after
+  launch; prompt -> first Bash on screen 1618 ms; first Bash -> final text
+  2140 ms; recording stopped 13.167 s after start; /exit + shell return 48 ms;
+  total program 30.640 s.
+
+BEFORE / AFTER
+After = this recording on stack 144 (p144).
+Before = pre-existing artifacts (not re-recorded; untouched; rollback forbidden):
+- reports/recordings/e2e_tools/ (Sep 26 2026): cast 782 B, duration_s 271.333
+  (ticks), cast events 4.834 s, 3 changed / 1086 ticks, geometry 80x5; shell
+  prompt + input box only, no tool stream.
+- reports/recordings/e2e_exit/ (Sep 26 2026): cast 21 024 B, 271 s, 33 changed
+  frames, geometry 111x53; exit/wizard screens.
+- reports/golden-tui/soc-evidence/demo-cast-and-timeline.txt (Sep 19 2026):
+  833 B, 0.302 s, 7 ticks / 3 changed, 80x9; synthetic demo (dsh v1.2), not live.
+- reports/demo-evidence/ (Sep 24-26 2026): ~1.5 MB static red-*/green-* probes
+  for stack 01-65 (120x48, 47x48, 120x40), no cast.
+Provenance caveat: old e2e casts do not record stack version inside files;
+mtimes 2026-09-26 (stack 01-65 era). Old artifacts not modified/deleted; before/
+holds copies of e2e_tools, e2e_exit, demo-cast-and-timeline.txt + manifest.json
+with sizes/mtimes of all inspected old files.
+Comparison: before casts are prompt-only 80x5 screens or synthetic 0.3 s demo
+without tool cycle; after is 13.2 s live recording with boot logo, prompt,
+thinking spinner, three successful native tool cards (Bash "ls -la /tmp", Read
+and Write /tmp/dsh-fake-llm-demo.txt), final answer, status row with ctx meter,
+plus cast + 27 frames + JSONL timeline + mp4.
+
+HOW TO REPRODUCE
+Isolation (outside repo and live profile):
+- HOME=/tmp/dsh-video-20261223/home, DSH_HOME=$HOME/.dsh — copy of live settings
+  with agent-default-model pointing to provider fake (baseURL
+  http://127.0.0.1:8788, model fake-sonnet) and agent-presets.default: standard;
+  copy of live profiles/dsh-tui (stack 144) with hooks-cc removed and
+  mcp-lazy-manager disabled in temp cordis.patch.yml.
+- /tmp/dsh-video-20261223/bin/dsh wrapper:
+  exec node --expose-internals /mnt/xeon-nvme/dsh-metodist/node_modules/@deepseek-ai/dsh/lib/bin.js "$@"
+  Node v22.23.5 cannot load node-addon-require-builtin, so cordis-plugin-loader
+  falls back to import anchored at loader module and misses profile-local
+  patched @deepseek-harness-tui/dsh-tui; --expose-internals restores
+  internal/modules/esm/loader resolution.
+- Fake model server (port 8788; 8787 occupied by SOC_studio review server):
+  PORT=8788 LOG_DIR=/tmp/dsh-video-20261223/fake-logs node tools/dsh-fake-llm/server.mjs
+- Pre-created /tmp/dsh-fake-llm-demo.txt with two lines so scenario Read
+  succeeds before Write overwrites it.
+Run:
+  export AUTOTESTVM_TERMSEER_BACKEND=zellij \
+    AUTOTESTVM_ZELLIJ_SESSION=soc-video-20261223f \
+    HOME=/tmp/dsh-video-20261223/home \
+    SOC_HOME=/home/oleg/SysDev/Programms/MCP/SOC \
+    DSH_HOME=/tmp/dsh-video-20261223/home/.dsh \
+    FAKE_LLM_KEY=fake-local-key \
+    PATH=/tmp/dsh-video-20261223/bin:$PATH
+  unset WEZTERM_UNIX_SOCKET WEZTERM_PANE TERM_PROGRAM
+  socctl program --root /home/oleg/SysDev/Programms/deepseek_harness \
+    --file /tmp/dsh-video-20261223/record-video.yaml \
+    --lane termseer --json > /tmp/dsh-video-20261223/record-out6.json
+Program (also in program.yaml): fullscreen pane -> write demo file ->
+record start dsh144_tools_20261223f 200 -> launch dsh --profile dsh-tui ->
+wait dsh-TUI -> send "SCENARIO:tools запусти тестовый цикл инструментов" ->
+wait Bash -> read screen -> wait "Цикл инструментов завершён" -> sleep 4 s ->
+read screen -> frames dsh144_tools_20261223f diff -> record stop -> /exit ->
+wait DSH_EXITED_OK -> run detector.py. Result status: pass, 18/18 steps pass.
+Raw artifacts came from <cwd>/reports/recordings/dsh144_tools_20261223f/
+(cast, frames/, meta.jsonl, summary.json); mp4 encoded with ffmpeg 8.0
+(/nix/var/nix/profiles/default/bin/ffmpeg, libx264, yuv420p, fps=12) from
+per-frame magick PNG renders and tick timestamps.
+
+NOTES AND LIMITATIONS
+- No live ~/.dsh, patch stack, patches, package.json, README or stack metadata
+  changed.
+- agent-presets.default in temp copy is "standard" (not live "code-lazy"):
+  code-lazy presents tool schema as run_code only, so fake scenario raw
+  Bash/Read/Write tool_use requests render as ToolNotFoundError: UNKNOWN_TOOL.
+  standard matches VM golden settings (scripts/colab-dsh-up.sh has no
+  agent-presets key) and shows real native tool cards.
+- SOC output redacts numeric tmp paths as [REDACTED-PHONE] inside
+  program-result.json text only; cast/frames/meta contain real paths.
+- asciinema CLI not installed on Zorin; cast is valid asciinema v2 (header + 27
+  "o" events, relative times 0.024..13.191 s) but playback in asciinema not
+  checked. Visual proof is cast.mp4 and frames/.
+- cast records only from record start (before dsh launch); the pre-created demo
+  file command runs before record start and is not in cast.
+- Local stand geometry is 50x47; user wide/narrow geometries (w47x43, w80/w124)
+  remain not verified on this stand.

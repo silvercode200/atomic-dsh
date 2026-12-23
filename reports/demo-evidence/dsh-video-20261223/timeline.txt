@@ -1,0 +1,28 @@
+timeline dsh144_tools_20261223f: ticks=67 changed=27 dur=13.19s blank=0.1915..1.0000 last_ne=-1..46 gap_max=47
+  i=0 t=0.024s +41rows blank=0.878 last_ne=6 gap=34 | [oleg@sora-node:/tmp/dsh-video-20261223/rec]$ dsh --profile 
+  i=13 t=2.624s +11rows blank=1 last_ne=-1 gap=47 | 
+  i=14 t=2.824s +20rows blank=0.5745 last_ne=46 gap=0 | ✦ fake-sonnet  ❯  rec  max
+  i=26 t=5.226s +3rows blank=0.5532 last_ne=46 gap=0 | ✋  Julienning…                      fake-so
+  i=27 t=5.429s +24rows blank=0.4681 last_ne=46 gap=0 | 👆  Julienning…                      fake-sonnet
+  i=28 t=5.625s +3rows blank=0.4681 last_ne=46 gap=0 | 🤟  Julienning…                      fake-sonnet
+  i=29 t=5.826s +2rows blank=0.4681 last_ne=46 gap=0 | 🖖  Julienning…                      fake-sonnet
+  i=30 t=6.026s +2rows blank=0.4681 last_ne=46 gap=0 | ✋  Julienning…                      fake-sonnet
+  i=31 t=6.227s +2rows blank=0.4681 last_ne=46 gap=0 | 🤚  Julienning…                      fake-sonnet
+  i=32 t=6.429s +25rows blank=0.5106 last_ne=46 gap=0 | 👆  Julienning…                      fake-sonnet
+  i=34 t=6.826s +2rows blank=0.5106 last_ne=46 gap=0 | 🖖  Julienning…                      fake-sonnet
+  i=35 t=7.028s +25rows blank=0.4894 last_ne=46 gap=0 | ✋  Julienning…                      fake-sonnet
+  i=36 t=7.233s +2rows blank=0.4894 last_ne=46 gap=0 | 🤚  Julienning…                      fake-sonnet
+  i=37 t=7.427s +31rows blank=0.383 last_ne=46 gap=0 | 👆  Julienning…                 fake… · ctx 4.1k
+  i=38 t=7.627s +1rows blank=0.383 last_ne=46 gap=0 | 🤟  Julienning…                 fake… · ctx 4.1k
+  i=39 t=7.827s +36rows blank=0.2979 last_ne=46 gap=0 | 🖖  Julienning…                 fake… · ctx 4.9k
+  i=40 t=8.031s +1rows blank=0.2979 last_ne=46 gap=0 | 🤚  Julienning…                 fake… · ctx 4.9k
+  i=41 t=8.232s +1rows blank=0.2979 last_ne=46 gap=0 | 👆  Julienning…                 fake… · ctx 4.9k
+  i=42 t=8.428s +1rows blank=0.2979 last_ne=46 gap=0 | 🤘  Julienning…                 fake… · ctx 4.9k
+  i=43 t=8.629s +40rows blank=0.2128 last_ne=46 gap=0 | 🤟  Julienning…                 fake… · ctx 5.7k
+  i=44 t=8.830s +2rows blank=0.2128 last_ne=46 gap=0 | 🖖  Julienning…                 fake… · ctx 5.7k
+  i=45 t=9.028s +2rows blank=0.2128 last_ne=46 gap=0 | ✋  Julienning…                 fake… · ctx 5.7k
+  i=46 t=9.229s +2rows blank=0.2128 last_ne=46 gap=0 | 👆  Julienning…                 fake… · ctx 5.7k
+  i=47 t=9.434s +1rows blank=0.2128 last_ne=46 gap=0 | 🤘  Julienning…                 fake… · ctx 5.7k
+  i=48 t=9.876s +42rows blank=0.1915 last_ne=46 gap=0 | ✦ fake-sonnet  ❯  ⚡ 5%  max · comp 118k
+  i=49 t=9.926s +1rows blank=0.1915 last_ne=46 gap=0 | ✦ fake-sonnet  ❯  ⚡ 5%  max · comp 118k le
+  i=50 t=10.101s +1rows blank=0.1915 last_ne=46 gap=0 | ✦ fake-sonnet  ❯  ⚡ 5%  max · comp 118k left

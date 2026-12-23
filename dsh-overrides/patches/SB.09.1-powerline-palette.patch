@@ -1,0 +1,250 @@
+# Goal:      powerline zone fills — shared resolver for live row and preview
+# Family:    SB.09
+# Status:    live
+# Files:     lib/types/components/powerlinePalette.js
+# Evidence:  TG-DSH-STATUSBAR-ZONES-20261101;
+#            51-theme palette sweep (/tmp/psa/sweep.mjs): model==ctx
+#            collision before fix in 46 themes, 0 after
+# Upstream:  not-applicable
+# Added:     2026-11-01 (TG-DSH-STATUSBAR-ZONES-20261101)
+
+# 78-powerline-palette (TG-DSH-STATUSBAR-ZONES-20261101)
+# Часть 1/2: создаёт чистый резолвер заливок. Часть 2/2 —
+# SB.09.2-powerline-zone-contrast.patch — подключает его к живому ряду и
+# превью. Разделение на два патча даёт самовосстановление: если модуль
+# пропал, а проводка на месте, marker_file части 2 (StatusLine.js) остаётся,
+# но marker_file части 1 (сам модуль) отсутствует → apply создаёт файл заново
+# без конфликта с уже пропатченными StatusLine/ThemePreview.
+#
+# Root-cause: генератор тем (dsh-overrides/themes/generate-themes.mjs) кладёт
+# claude (чип модели) и toolDotWrite (чип ctx) в ОДИН magenta на всех тёмных
+# базах; у everforest-dark-hard оба #df69ba, по 51 установленной теме
+# совпадение у 46. Патч 56 (fused-заливки) намеренно не рисует клин на
+# границе равных resolved-цветов; когда cwd/git/timer не смонтированы,
+# остаются [model][ctx] одного цвета → один непрерывный блок (моно-заливка).
+# Превью (TH.01.3) всегда рисует полный семплом-чейн и потому читается как
+# зоны.
+#
+# Резолвер: каждый акцентный сегмент якорится на заливку МОДЕЛИ и берёт
+# первую роль палитры, отличную по RGB (порог 24 на канал); если все роли
+# совпали — выводит оттенок из основной роли смешением к чёрному/белому
+# (36%+, шаги до 80%). Источник цвета — ТОЛЬКО объект темы (builtin/JSON/
+# plugin одинаково), хардкода нет. Якорь на модель (а не на все уже
+# поставленные сегменты) делает цвет стабильным при появлении/исчезновении
+# cwd/git/timer и одинаковым в live и превью (у превью есть лишний provider).
+--- /dev/null
++++ b/lib/types/components/powerlinePalette.js
+@@ -0,0 +1,213 @@
++/**
++ * dsh-overrides 78: powerline zone fills — one resolver for the live status
++ * row and the theme preview.
++ *
++ * The status row (StatusLine.buildPowerlineSegments) and the theme-preview
++ * manifest (ThemePreview.previewPowerlineSegments) draw the same chain of
++ * filled powerline segments. Several palettes map more than one role to the
++ * SAME color: the theme generator paints `claude` (model chip) and
++ * `toolDotWrite` (ctx chip) with the same ANSI magenta on every dark base
++ * (the user's everforest-dark-hard has both at #df69ba), so with cwd/git
++ * unmounted the live row collapsed into one continuous band — and the
++ * patch-56 fuse rule deliberately draws no wedge between equal fills, so
++ * the row read as a single color while the preview (which always mounts its
++ * six-segment sample) read as zones.
++ *
++ * This module resolves each accent fill against the fills already placed in
++ * the chain: it walks a preference list of palette roles and takes the first
++ * one that is visually distinct from every fill to its left; when all roles
++ * collide it derives a shade from the primary role by blending toward
++ * black/white (hue kept, single source of truth = the palette — nothing is
++ * hardcoded). Builtin, JSON and plugin themes all resolve through the same
++ * getTheme() object, so every theme is covered.
++ *
++ * The fallback for terminals without the private-use powerline glyphs is the
++ * existing plain mode (DSH_TUI_POWERLINE=plain or
++ * settings.yaml dsh-tui.appearance.powerline=plain): segments drop their
++ * fills and are separated by the font-safe `❯`, and PowerlineSegment now
++ * paints the segment's accent as TEXT color (plainFg) instead of the
++ * inverseText meant for a filled block — otherwise the dark inverse color
++ * was invisible on the default background.
++ */
++
++/** Minimum per-channel RGB distance that still reads as two zones. */
++const MIN_RGB_DELTA = 24;
++/** First blend step used to derive a shade when every role collides. */
++const DERIVE_BLEND = 0.36;
++
++/**
++ * Parse a palette color to [r, g, b].
++ *
++ * Accepts #rgb / #rrggbb / #rrggbbaa and rgb(r,g,b) — the same forms the
++ * theme loaders emit. Anything else (ansi:, ansi256(), '', named colors)
++ * returns null and is compared verbatim by the callers.
++ *
++ * @param {string} value palette color value
++ * @returns {[number, number, number] | null}
++ */
++export function parsePaletteColor(value) {
++    if (typeof value !== 'string') {
++        return null;
++    }
++    let match = /^#(?:([0-9a-fA-F]{3})|([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?)$/.exec(value);
++    if (match !== null) {
++        const hex = match[1] !== undefined ? match[1].replace(/./g, char => char + char) : match[2];
++        const packed = parseInt(hex, 16);
++        return [(packed >> 16) & 255, (packed >> 8) & 255, packed & 255];
++    }
++    match = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/.exec(value);
++    if (match === null) {
++        return null;
++    }
++    const channels = [Number(match[1]), Number(match[2]), Number(match[3])];
++    return channels.some(channel => channel > 255) ? null : channels;
++}
++
++/** WCAG relative luminance of an [r, g, b] triple. */
++function luminance([r, g, b]) {
++    const linear = channel => {
++        const scaled = channel / 255;
++        return scaled <= 0.04045 ? scaled / 12.92 : Math.pow((scaled + 0.055) / 1.055, 2.4);
++    };
++    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
++}
++
++/** WCAG contrast ratio between two [r, g, b] triples. */
++function contrastRatio(first, second) {
++    const a = luminance(first);
++    const b = luminance(second);
++    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
++}
++
++/** Blend an [r, g, b] triple toward another by t ∈ [0, 1]. */
++function blend(from, toward, t) {
++    return [0, 1, 2].map(index => Math.round(from[index] + (toward[index] - from[index]) * t));
++}
++
++/** Format an [r, g, b] triple the way the theme loaders do. */
++function toRgbString(channels) {
++    return `rgb(${channels[0]},${channels[1]},${channels[2]})`;
++}
++
++/**
++ * True when two palette fills are far enough apart to read as separate
++ * zones. Identical strings are never distinct; unparsable colors (ANSI
++ * names) are distinct unless the strings are identical.
++ *
++ * @param {string} first
++ * @param {string} second
++ * @returns {boolean}
++ */
++export function paletteFillsDistinct(first, second) {
++    if (first === second) {
++        return false;
++    }
++    const a = parsePaletteColor(first);
++    const b = parsePaletteColor(second);
++    if (a === null || b === null) {
++        return true;
++    }
++    return Math.max(Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1]), Math.abs(a[2] - b[2])) >= MIN_RGB_DELTA;
++}
++
++/**
++ * True when a fill is distinct from every already-placed fill.
++ *
++ * @param {string} value candidate palette color
++ * @param {string[]} used placed palette colors
++ * @returns {boolean}
++ */
++export function paletteFillIsDistinct(value, used) {
++    return used.every(placed => paletteFillsDistinct(value, placed));
++}
++
++/**
++ * Derive a shade of `value` that clears the placed fills: blend toward
++ * black for bright colors (or white for dark ones), deepening in up to
++ * three steps. Unparsable values are returned unchanged — the caller then
++ * falls back to the primary role as-is.
++ *
++ * @param {string} value primary palette color
++ * @param {string[]} used placed palette colors
++ * @returns {string}
++ */
++export function derivePaletteShade(value, used) {
++    const rgb = parsePaletteColor(value);
++    if (rgb === null) {
++        return value;
++    }
++    // Bright accents deepen toward black; dark surfaces lift toward white.
++    const target = luminance(rgb) > 0.35 ? [0, 0, 0] : [255, 255, 255];
++    let t = DERIVE_BLEND;
++    let shade = toRgbString(blend(rgb, target, t));
++    for (let step = 0; step < 3 && !paletteFillIsDistinct(shade, used); step++) {
++        t = Math.min(0.8, t + 0.2);
++        shade = toRgbString(blend(rgb, target, t));
++    }
++    return shade;
++}
++
++/**
++ * Pick ONE segment fill: the first candidate role whose color is distinct
++ * from every fill already placed in the chain, else a derived shade of the
++ * primary role. The returned `key` stays the primary role when the value is
++ * derived, so plain mode can still paint a themed text color.
++ *
++ * @param {Record<string, string>} theme resolved palette (getTheme object)
++ * @param {string[]} candidates palette role names, most-preferred first
++ * @param {string[]} used fills already placed in the chain
++ * @returns {{ key: string, value: string, derived: boolean }}
++ */
++export function pickPowerlineFill(theme, candidates, used = []) {
++    for (const key of candidates) {
++        const value = theme?.[key];
++        if (typeof value !== 'string' || value === '') {
++            continue;
++        }
++        if (paletteFillIsDistinct(value, used)) {
++            return { key, value, derived: false };
++        }
++    }
++    const primaryKey = candidates[0];
++    const primary = theme?.[primaryKey];
++    if (typeof primary !== 'string' || primary === '') {
++        return { key: primaryKey, value: primary ?? '', derived: false };
++    }
++    return { key: primaryKey, value: derivePaletteShade(primary, used), derived: true };
++}
++
++/**
++ * Pick a readable text color for a filled segment: the palette COLOR (raw
++ * palette value, not a role name — the preview paints with a candidate
++ * palette that is not the active theme) among the preferred role and the
++ * palette's text / appBackground / inverseText roles that maximizes WCAG
++ * contrast on the fill. Falls back to the preferred role's value (ANSI
++ * palettes trust the component defaults when nothing parses).
++ *
++ * @param {Record<string, string>} theme resolved palette
++ * @param {string} fillValue the segment's resolved background
++ * @param {string} preferredKey foreground role the segment normally uses
++ * @returns {string}
++ */
++export function powerlineForeground(theme, fillValue, preferredKey = 'inverseText') {
++    const preferred = theme?.[preferredKey] ?? preferredKey;
++    const background = parsePaletteColor(fillValue);
++    if (background === null) {
++        return preferred;
++    }
++    let bestValue = preferred;
++    let bestRatio = -1;
++    for (const key of [preferredKey, 'text', 'appBackground', 'inverseText']) {
++        const raw = theme?.[key];
++        const rgb = parsePaletteColor(raw);
++        if (rgb === null) {
++            continue;
++        }
++        const ratio = contrastRatio(background, rgb);
++        if (ratio > bestRatio) {
++            bestRatio = ratio;
++            bestValue = raw;
++        }
++    }
++    return bestValue;
++}

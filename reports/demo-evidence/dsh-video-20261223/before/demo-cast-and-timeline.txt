@@ -1,0 +1,12 @@
+=== DEMO: recordings/demo/cast (первые 2 строки) ===
+{"version": 2, "width": 80, "height": 9, "timestamp": 1789855318, "env": {"TERM": "xterm-256color"}}
+{"time": 0.0, "event": "o", "data": "dsh v1.2 ● deepseek\r\nctx 12k\r\n\r\n\r\n\r\n\r\n\r\n\r\n● dsh ▌ status bar"}
+
+=== summary.json ===
+{"frames": 7, "duration_s": 0.302, "changed_frames": 3, "blank_ratio_min": 0.6667, "blank_ratio_max": 0.7778, "last_nonempty_row_min": 1, "last_nonempty_row_max": 8, "gap_under_status_row_max": 7}
+
+=== frames_diff compact ===
+timeline demo: ticks=7 changed=3 dur=0.3s blank=0.6667..0.7778 last_ne=1..8 gap_max=7
+  i=0 t=0.0s +9rows blank=0.6667 last_ne=8 gap=0 | ● dsh ▌ status bar
+  i=2 t=0.121s +1rows blank=0.7778 last_ne=1 gap=7 | ctx 12k
+  i=4 t=0.241s +3rows blank=0.6667 last_ne=8 gap=0 | ● dsh ▌ status bar

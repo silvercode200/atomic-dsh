@@ -1,0 +1,10 @@
+{
+  "frames": 1123,
+  "duration_s": 280.686,
+  "changed_frames": 33,
+  "blank_ratio_min": 0.0,
+  "blank_ratio_max": 0.25,
+  "last_nonempty_row_min": -1,
+  "last_nonempty_row_max": 52,
+  "gap_under_status_row_max": 1
+}

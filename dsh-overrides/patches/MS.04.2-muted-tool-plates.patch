@@ -1,0 +1,176 @@
+# Goal:      F2 — tool-карточки = приглушённые плашки по умолчанию
+#            (VISUAL-CANON §4 Q4; TG-DSH-FIX-HIGH-20261222). До патча:
+#            toolBackground default 'none' + TH.06.1 cardFill default OFF →
+#            обычная tool-карточка прозрачна даже при toolBackground: subtle
+#            (resolveCardFill возвращал undefined); AUDIT F2: 0 фонов в live.
+#            Патч: toolBackground default 'subtle' (dsh-adapter schema ×2,
+#            normalizeToolBackground fallback, дефолт-пропсы MessageList и
+#            AssistantToolUseMessage) и cardFill default ON (fillEnabled=true,
+#            channel `?? true`): ordinary tool-card face рисует
+#            toolCardBackgroundDim (#1C2330) через resolveCardFill.
+#            Настройки остаются рабочими: toolBackground none/subtle/strong
+#            (none — без плашки), cardFill=false выключает декоративную
+#            плашку; selected/hover по-прежнему bypass-ят гейт (TH.06.1).
+#            Hub-подсказка Block fill обновлена (4 языка).
+# Family:    MS.04
+# Status:    live
+# Files:     lib/types/cardFillMode.js, lib/types/dsh-adapter/index.js,
+#            lib/types/dsh-adapter/plugin.js, lib/types/dsh-adapter/channel.js,
+#            lib/types/tuiDisplayPrefs.js, lib/types/components/MessageList.js,
+#            lib/types/components/messages/AssistantToolUseMessage.js,
+#            lib/types/components/hubSettings.js
+# Marker:    DSH-TOOL-MUTED-PLATES
+# Require:   lib/types/cardFillMode.js :: let fillEnabled = true;
+# Require:   lib/types/dsh-adapter/index.js :: toolBackground: Schema.union(['none', 'subtle', 'strong']).default('subtle')
+# Evidence:  node --test tests/tool-muted-plates.test.mjs → 0 fail
+#            (RED до патча: default 'none', cardFill off, 0 bg cells; GREEN:
+#            дефолтная карточка рисует 48;2;28;35;48, strong → 48;2;36;43;58,
+#            none → без фона, cardFill=false → без плашки);
+#            bash scripts/apply-dsh-overrides.sh → failed=0; lint FAIL:0
+# Upstream:  not-applicable
+# Added:     2026-12-22
+--- a/lib/types/dsh-adapter/index.js
++++ b/lib/types/dsh-adapter/index.js
+@@ -31,7 +31,7 @@
+     preset: Schema.string().required(false),
+     diffLayout: Schema.union(['auto', 'split', 'unified']).default('auto'),
+     thinkingFold: Schema.union(['preview', 'full']).default('preview'),
+-    toolBackground: Schema.union(['none', 'subtle', 'strong']).default('none'),
++    toolBackground: Schema.union(['none', 'subtle', 'strong']).default('subtle'),
+     scrollGutter: Schema.union(['timeline', 'scrollbar', 'hidden']).default('timeline'),
+     foldTerminalCommand: Schema.boolean().default(false),
+     promptSessionLabel: Schema.boolean().default(false),
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -533,7 +533,7 @@
+         const scope = settingsCtx.settings.register(tuiSettingsNs, Schema.object({
+             diffLayout: Schema.union(['auto', 'split', 'unified']).default('auto'),
+             thinkingFold: Schema.union(['preview', 'full']).default('preview'),
+-            toolBackground: Schema.union(['none', 'subtle', 'strong']).default('none'),
++            toolBackground: Schema.union(['none', 'subtle', 'strong']).default('subtle'),
+             scrollGutter: Schema.union(['timeline', 'scrollbar', 'hidden']).default('timeline'),
+             // No default on purpose (same rule as `fullscreen` below): a schema
+             // default here would come back from scope.get()/watch() and shadow
+@@ -654,8 +654,8 @@
+                 // undefined instead of failing the whole dsh-tui section.
+                 saturation: saturationSetting.required(false),
+                 effects: Schema.object(Object.fromEntries(EFFECT_KEYS.map(key => [key, Schema.boolean().required(false)]))).required(false),
+-                // dsh-overrides 93 (TH.06.1): card/block fill gate. Off by
+-                // default — the transcript sits on the app background.
++                // dsh-overrides 93 (TH.06.1) + MS.04.2: card/block fill gate.
++                // On by default — tool cards sit on the muted plate.
+                 // Tolerant schemas (boolean/number/word, number/numeric
+                 // string) so a bad user value cannot fail the whole dsh-tui
+                 // section resolve (same rule as `animations` above).
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -2706,7 +2706,7 @@
+             setEffectsMode(normalized.effects);
+             // dsh-overrides 93 (TH.06.1): boot-time card-fill mirror. The
+             // appearance.background layer feeds the blend base chain.
+-            setCardFill(normalized.cardFill ?? false);
++            setCardFill(normalized.cardFill ?? true);
+             setCardFillOpacity(normalized.cardFillOpacity);
+             setCardFillAppearanceBackground(normalized.background);
+             return normalized;
+@@ -4782,7 +4782,7 @@
+             setEffectsMode(next.effects);
+             // dsh-overrides 93 (TH.06.1): card/block fill mirror. Set before
+             // emit() so the re-render already sees the new gate values.
+-            setCardFill(next.cardFill ?? false);
++            setCardFill(next.cardFill ?? true);
+             setCardFillOpacity(next.cardFillOpacity);
+             setCardFillAppearanceBackground(next.background);
+             state.emit();
+--- a/lib/types/tuiDisplayPrefs.js
++++ b/lib/types/tuiDisplayPrefs.js
+@@ -83,7 +83,7 @@
+ export function normalizeToolBackground(value) {
+     return typeof value === 'string' && TOOL_BACKGROUNDS.has(value)
+         ? value
+-        : 'none';
++        : 'subtle';
+ }
+ /** Same normalize contract as toolBackground; `timeline` is the default. */
+ export function normalizeScrollGutter(value) {
+--- a/lib/types/cardFillMode.js
++++ b/lib/types/cardFillMode.js
+@@ -8,9 +8,8 @@
+  * normalized settings values here, and leaf components read the module state
+  * instead of threading the channel through the render tree.
+  *
+- * Default: fill OFF — the transcript sits directly on the app background
+- * (the user's decision: no fill on subagent cards, code blocks and tool
+- * output). When ON, each surface's theme tint is mixed over the app
++ * Default: fill ON (MS.04.2 — VISUAL-CANON §4 Q4 muted plates; supersedes the
++ * TH.06.1 default-off). When ON, each surface's theme tint is mixed over the app
+  * background by `cardFillOpacity` percent (0–100) and returned as an
+  * `rgb(r,g,b)` string for Ink's backgroundColor prop.
+  *
+@@ -40,7 +39,10 @@
+ 
+ /** Opacity used when the fill is ON and the setting is unset. */
+ const IMPLICIT_ON_OPACITY = 100;
+-let fillEnabled = false;
++// DSH-TOOL-MUTED-PLATES (MS.04.2): tool cards default to the muted plate per
++// VISUAL-CANON §4 Q4 — cardFill starts enabled, toolBackground defaults to
++// 'subtle'. Explicit cardFill=false / toolBackground='none' stay OFF.
++let fillEnabled = true;
+ /** Configured opacity; undefined = unset (resolves to 100 while enabled). */
+ let fillOpacity;
+ /**
+@@ -104,7 +106,7 @@
+     version += 1;
+ }
+ 
+-/** Whether the card-fill switch is on (default false). */
++/** Whether the card-fill switch is on (default true, MS.04.2). */
+ export function cardFillEnabled() {
+     return fillEnabled;
+ }
+--- a/lib/types/components/MessageList.js
++++ b/lib/types/components/MessageList.js
+@@ -196,7 +196,7 @@
+     }
+     return signatureScratch;
+ }
+-export function MessageList({ rows, expanded, expandedRows, selectedId, onToggleRow, streamViewToggledRows = NO_STREAM_VIEW_TOGGLED, onToggleStreamView = NOOP_TOGGLE_STREAM_VIEW, model, diffLayout = 'auto', thinkingFold = 'preview', toolBackground = 'none', foldTerminalCommand = false, smoothStreaming = false, activityFrames, showAll, onToggleAll, onLoadOlder, thinkingVisible = true, historyPaintEnabled = true, registerRowRef, scrollHandle, forceMountRowId, newSinceRowId, onUnseenCount, onTimeline, failureHintRowId, failureHint, onOpenSubagent, onOpenJobs, onOpenFile, }) {
++export function MessageList({ rows, expanded, expandedRows, selectedId, onToggleRow, streamViewToggledRows = NO_STREAM_VIEW_TOGGLED, onToggleStreamView = NOOP_TOGGLE_STREAM_VIEW, model, diffLayout = 'auto', thinkingFold = 'preview', toolBackground = 'subtle', foldTerminalCommand = false, smoothStreaming = false, activityFrames, showAll, onToggleAll, onLoadOlder, thinkingVisible = true, historyPaintEnabled = true, registerRowRef, scrollHandle, forceMountRowId, newSinceRowId, onUnseenCount, onTimeline, failureHintRowId, failureHint, onOpenSubagent, onOpenJobs, onOpenFile, }) {
+     const hiddenCount = rows.length - MAX_RENDERED_ROWS;
+     // The thinking filter runs BEFORE virtualization so window indices line up.
+     //
+--- a/lib/types/components/messages/AssistantToolUseMessage.js
++++ b/lib/types/components/messages/AssistantToolUseMessage.js
+@@ -313,7 +313,7 @@
+  * output, read content — instead of the raw result dump (mirroring Claude Code's `AssistantToolUseMessage.tsx` + the dsh-tools presentation views the
+  * channel captures per call).
+  */
+-export function AssistantToolUseMessage({ tool, addMargin, verbose, isSelected = false, isExpanded = false, onClick, footnote, diffLayout = 'auto', toolBackground = 'none', onOpenFile, foldTerminalCommand = false, smoothReveal = false, fresh = false, revealVersion, }) {
++export function AssistantToolUseMessage({ tool, addMargin, verbose, isSelected = false, isExpanded = false, onClick, footnote, diffLayout = 'auto', toolBackground = 'subtle', onOpenFile, foldTerminalCommand = false, smoothReveal = false, fresh = false, revealVersion, }) {
+     // MessageList owns the single production subscription and passes a version
+     // prop only to active reveal rows. Standalone consumers keep the fallback
+     // subscription so the component contract remains self-contained.
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -174,9 +174,9 @@
+                 ],
+                 hint: 'Color saturation — muted softens, vivid intensifies\. Applied live across the whole palette\.', hintDescriptions: { zh: '色彩饱和度 — muted 柔和，vivid 增强。整个调色板实时生效。', en: 'Color saturation — muted softens, vivid intensifies. Applied live across the whole palette.', ru: 'Насыщенность цветов — muted смягчает, vivid усиливает. Применяется сразу ко всей палитре.', es: 'Saturación de color — muted suaviza, vivid intensifica. Se aplica en vivo a toda la paleta.' },
+             },
+-            // dsh-overrides 93 (TH.06.1): card/block fill — off by default so
+-            // subagent cards, code blocks and tool output sit on the app
+-            // background; opacity mixes the theme tint over it when on.
++            // dsh-overrides 93 (TH.06.1) + MS.04.2: card/block fill — on by
++            // default so tool cards sit on the muted plate (VISUAL-CANON §4
++            // Q4); off keeps the app background; opacity mixes the tint.
+             {
+                 path: ['appearance', 'cardFill'],
+                 label: 'Block fill', descriptions: { zh: '块填充', en: 'Block fill', ru: 'Заливка блоков', es: 'Relleno de bloques' },
+@@ -185,7 +185,7 @@
+                 demo: 'cardFill',
+                 demoLines: 2,
+                 format: value => String(value === true),
+-                hint: 'Fill subagent cards, code blocks and tool output with the theme tint\. Off by default — the transcript stays on the app background\. Applied live\.', hintDescriptions: { zh: '用主题色调填充子代理卡片、代码块和工具输出。默认关闭 — 记录保持应用背景。实时生效。', en: 'Fill subagent cards, code blocks and tool output with the theme tint. Off by default — the transcript stays on the app background. Applied live.', ru: 'Заливать карточки субагентов, блоки кода и вывод инструментов оттенком темы. По умолчанию off — транскрипт остаётся на фоне приложения. Применяется сразу.', es: 'Rellena las tarjetas de subagentes, los bloques de código y la salida de herramientas con el tinte del tema. Apagado por defecto — el transcript permanece sobre el fondo de la app. Se aplica en vivo.' },
++                hint: 'Fill tool cards and cards with the theme tint\. On by default — tool cards sit on the muted plate; off keeps the app background\. Applied live\.', hintDescriptions: { zh: '用主题色调填充工具卡片和卡片。默认开启 — 工具卡片显示柔和底板；关闭则保持应用背景。实时生效。', en: 'Fill tool cards and cards with the theme tint. On by default — tool cards sit on the muted plate; off keeps the app background. Applied live.', ru: 'Заливать tool-карточки и карточки оттенком темы. По умолчанию on — tool-карточки на приглушённой плашке; off — остаётся фон приложения. Применяется сразу.', es: 'Rellena las tarjetas de herramientas y tarjetas con el tinte del tema. Activado por defecto — las tarjetas de herramientas usan el fondo tenue; desactivado deja el fondo de la app. Se aplica en vivo.' },
+             },
+             {
+                 path: ['appearance', 'cardFillOpacity'],

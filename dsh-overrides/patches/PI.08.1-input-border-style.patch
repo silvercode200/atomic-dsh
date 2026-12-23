@@ -1,0 +1,801 @@
+# Goal:      dsh-overrides 99 — рамка поля ввода следует теме и получает
+#            ВЫБИРАЕМЫЙ стиль. (1) Цвет рамки — всегда тема (promptBorder /
+#            session accent / явный appearance.inputBorder); убран зашитый
+#            пин '#7aa2f7', который deploy-скрипт и шаблон настроек писали в
+#            settings.yaml — он перекрывал тему, из-за чего рамка «не
+#            менялась с темой». Одноразовая миграция чистит этот пин у уже
+#            установленных профилей. (2) appearance.inputBorderStyle —
+#            10 стилей (rounded/single/double/heavy/dashed/ascii/lines/
+#            underline/brackets/none; lines/underline/brackets — без
+#            вертикалей/углов),
+#            ширина считается stringWidth. (3) /settings → «Input border»:
+#            отдельная секция со строкой на каждый стиль и превью
+#            (в цвете темы), выбор применяется живьём; эффекты остаются в
+#            собственной секции Effects.
+# Family:    PI.08
+# Status:    live
+# Files:     lib/types/components/EffortInputBorder.js,
+#            lib/types/components/PromptInput.js,
+#            lib/types/components/hubSettings.js,
+#            lib/types/dsh-adapter/plugin.js,
+#            lib/types/dsh-adapter/channel.js,
+#            lib/types/tuiDisplayPrefs.js,
+#            lib/types/migrationPrefs.js,
+#            lib/types/i18n.js,
+#            lib/types/inputBorderStyle.js (new)
+# Marker:    DSH-INPUT-BORDER-STYLE
+# Evidence:  TG-DSH-INPUT-BORDER-20261101; тема → цвет рамки (promptBorder
+#            двух тем), превью всех стилей в /settings → Input border.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+--- a/lib/types/components/EffortInputBorder.js
++++ b/lib/types/components/EffortInputBorder.js
+@@ -28,27 +28,46 @@
+ import { getTheme } from '../theme.js';
+ import { parseRGB } from './Spinner/spinnerUtils.js';
+ import { breathingColor, effectEnabled } from '../animationsMode.js';
++// dsh-overrides 99 (PI.08.1): the frame glyphs are a selectable STYLE
++// (rounded/single/double/heavy/dashed/ascii/lines/underline/brackets/none);
++// the color stays the theme
++// accent handed in by PromptInput. Width helpers measure with stringWidth, so
++// the frame keeps its column budget for any glyph set.
++import { DEFAULT_INPUT_BORDER_STYLE, getInputBorderStyle, repeatToWidth } from '../inputBorderStyle.js';
+ /** 边框行（顶/底共用同一色段序列——同步变色）。顶行可在右圆角前插入
+  *  一个静态标签 chip（会话名），占用的列数从色段序列里扣掉，行宽不变。 */
+-function BorderRow({ left, right, runs, idleColor, label, }) {
++function BorderRow({ left, right, horizontal, runs, idleColor, label, }) {
+     const labelWidth = label === undefined ? 0 : stringWidth(` ${label.text} `);
+     // chip 与右圆角之间的留白（边框线格数）：视觉上不让标签贴死 ╮。
+     const labelGap = label === undefined ? 0 : 2;
+     // 裁剪色段序列到剩余列数（label 行与底行的列数一致，总宽不变）。
+-    // 色段保留左侧部分，右侧让位给 chip + 留白（右上角布局）。
+-    let budget = Math.max(0, runs.reduce((sum, run) => sum + run.glyph.length, 0) - labelWidth - labelGap);
++    // 色段保留左侧部分，右侧让位给 chip + 留白（右上角布局）。按终端列宽
++    // 计算（stringWidth），不是字符数：宽字形风格不会撑破行宽。
++    const totalWidth = runs.reduce((sum, run) => sum + stringWidth(run.glyph), 0);
++    let budget = Math.max(0, totalWidth - labelWidth - labelGap);
+     const clipped = [];
+     for (const run of runs) {
+         if (budget <= 0)
+             break;
+-        const take = Math.min(run.glyph.length, budget);
+-        if (take > 0)
+-            clipped.push({ glyph: run.glyph.slice(0, take), color: run.color });
+-        budget -= take;
++        const runWidth = stringWidth(run.glyph);
++        if (runWidth <= budget) {
++            clipped.push({ glyph: run.glyph, color: run.color });
++            budget -= runWidth;
++            continue;
++        }
++        // Partial run: keep whole glyphs that fit, pad the remainder.
++        const take = repeatToWidth(run.glyph[0] ?? '', budget);
++        if (take !== '')
++            clipped.push({ glyph: take, color: run.color });
++        budget = 0;
+     }
+-    return (_jsx(Box, { width: "100%", height: 1, flexShrink: 0, overflow: "hidden", children: _jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { color: idleColor, children: left }), clipped.map((run, i) => (_jsx(Text, { color: run.color, children: run.glyph }, i))), label !== undefined && (_jsx(Text, { backgroundColor: label.color, color: label.ink, children: ` ${label.text} ` })), label !== undefined && _jsx(Text, { color: idleColor, children: '─'.repeat(labelGap) }), _jsx(Text, { color: idleColor, children: right })] }) }));
++    return (_jsx(Box, { width: "100%", height: 1, flexShrink: 0, overflow: "hidden", children: _jsxs(Text, { wrap: "truncate-end", children: [_jsx(Text, { color: idleColor, children: left }), clipped.map((run, i) => (_jsx(Text, { color: run.color, children: run.glyph }, i))), label !== undefined && (_jsx(Text, { backgroundColor: label.color, color: label.ink, children: ` ${label.text} ` })), label !== undefined && _jsx(Text, { color: idleColor, children: repeatToWidth(horizontal, labelGap) }), _jsx(Text, { color: idleColor, children: right })] }) }));
+ }
+-export function EffortInputBorder({ effort, levels, columns, onLight, idleColor, topRightLabel, children, active = false, }) {
++export function EffortInputBorder({ effort, levels, columns, onLight, idleColor, topRightLabel, children, active = false, borderStyle = DEFAULT_INPUT_BORDER_STYLE, }) {
++    // dsh-overrides 99 (PI.08.1): the selected frame style (glyph set). The
++    // color is untouched by the style — `idleColor` still resolves through the
++    // theme (promptBorder / session accent / appearance.inputBorder).
++    const frame = getInputBorderStyle(borderStyle);
+     const clock = useContext(ClockContext);
+     // dsh-overrides 33: idle breathing — the resting border slowly fades
+     // between its accent color and a lighter halo (the theme's shimmer
+@@ -94,19 +113,34 @@
+         if (overlay !== null && elapsedMs >= IGNITION_TIMELINE.fadeEndMs)
+             setOverlay(null);
+     }, [overlay, elapsedMs]);
+-    const midWidth = Math.max(0, columns - 2);
+-    const sweepColors = overlay !== null && elapsedMs < IGNITION_TIMELINE.sweepMs && midWidth > 0
+-        ? ignitionLineColors({ elapsedMs, width: midWidth, onLight })
++    // dsh-overrides 99 (PI.08.1): `none` = borderless text area (the wrapper
++    // keeps the same width/flex contract, only the two frame rows vanish).
++    if (frame.id === 'none') {
++        return (_jsxs(Box, { flexDirection: "column", alignItems: "flex-start", justifyContent: "flex-start", width: "100%", flexShrink: 0, children: [_jsx(Box, { flexShrink: 0, children: children })] }));
++    }
++    const cornerWidth = stringWidth(frame.topLeft) + stringWidth(frame.topRight);
++    const midWidth = Math.max(0, columns - cornerWidth);
++    // Whole glyphs only: a wider-than-one glyph never overflows the row; the
++    // leftover column(s) are padded with the idle color.
++    const glyphWidth = Math.max(1, stringWidth(frame.horizontal));
++    const fillColumns = Math.floor(midWidth / glyphWidth) * glyphWidth;
++    const sweepColors = overlay !== null && elapsedMs < IGNITION_TIMELINE.sweepMs && fillColumns > 0
++        ? ignitionLineColors({ elapsedMs, width: fillColumns, onLight })
+         : [];
+     // 顶/底共用的色段序列（同步）：扫光列取波形色，其余列回主题色。
+     const runs = [];
+-    for (let index = 0; index < midWidth; index++) {
+-        const color = sweepColors[index] ?? idlePaint;
++    for (let col = 0; col < fillColumns; col += glyphWidth) {
++        const color = sweepColors[col] ?? idlePaint;
+         const last = runs[runs.length - 1];
+         if (last !== undefined && last.color === color)
+-            last.glyph += '─';
++            last.glyph += frame.horizontal;
+         else
+-            runs.push({ glyph: '─', color });
++            runs.push({ glyph: frame.horizontal, color });
+     }
+-    return (_jsxs(Box, { flexDirection: "column", alignItems: "flex-start", justifyContent: "flex-start", width: "100%", flexShrink: 0, children: [_jsx(BorderRow, { left: "\u256D", right: "\u256E", runs: runs, idleColor: idlePaint, label: topRightLabel }), _jsx(Box, { flexShrink: 0, children: children }), _jsx(BorderRow, { left: "\u2570", right: "\u256F", runs: runs, idleColor: idlePaint })] }));
++    if (midWidth > fillColumns)
++        runs.push({ glyph: ' '.repeat(midWidth - fillColumns), color: idlePaint });
++    // dsh-overrides 99 (PI.08.1): `underline` suppresses the top row entirely
++    // (a blank line above the field would eat a viewport row for nothing).
++    const topRow = frame.topRow === false ? null : (_jsx(BorderRow, { left: frame.topLeft, right: frame.topRight, horizontal: frame.horizontal, runs: runs, idleColor: idlePaint, label: topRightLabel }));
++    return (_jsxs(Box, { flexDirection: "column", alignItems: "flex-start", justifyContent: "flex-start", width: "100%", flexShrink: 0, children: [topRow, _jsx(Box, { flexShrink: 0, children: children }), _jsx(BorderRow, { left: frame.bottomLeft, right: frame.bottomRight, horizontal: frame.horizontal, runs: runs, idleColor: idlePaint })] }));
+ }
+
+--- a/lib/types/components/PromptInput.js
++++ b/lib/types/components/PromptInput.js
+@@ -14,6 +14,11 @@
+ // dsh-overrides 31: appearance.inputBorder accepts the same color forms
+ // as a theme file, so validation reuses customTheme's checker.
+ import { isValidThemeColor } from '../customTheme.js';
++// dsh-overrides 99 (PI.08.1): the input frame's glyph STYLE is a separate
++// appearance setting (appearance.inputBorderStyle); the COLOR stays the
++// theme accent (promptAccent) so switching themes recolors the frame live.
++// DSH-INPUT-BORDER-STYLE
++import { normalizeInputBorderStyle, inkBorderObjectFor } from '../inputBorderStyle.js';
+ 
+ // dsh-overrides 31: the prompt-input border accent chain, exported for
+ // tests. Precedence: plan mode (the sage-green planMode theme key) >
+@@ -258,11 +263,12 @@
+  *  maxVisibleLines behavior — the box keeps a stable height). */
+ const MAX_VISIBLE_LINES = 5;
+ /**
+- * Fixed chrome rows around the expanded editor's text area: round border
+- * (top+bottom), the title row, the status row, and the button row. The
+- * editor viewport gets `terminalRows - this` rows.
++ * Fixed chrome rows around the expanded editor's text area: the title row,
++ * the status row and the button row. The frame itself adds its two border
++ * rows only when the selected style draws one (dsh-overrides 99) — the
++ * editor viewport gets `terminalRows - (this + borderRows)` rows.
+  */
+-const EDITOR_CHROME_ROWS = 5;
++const EDITOR_CHROME_BASE_ROWS = 3;
+ /**
+  * Double-click self-detection window: two clicks within this many ms and
+  * one cell (in either axis) of each other count as a double-click and
+@@ -307,6 +313,15 @@
+  */
+ export function PromptInput({ channel, helpOpen, onToggleHelp, onRunCommand, selectionActive, fillText, onFillConsumed, onRewindRequest, onBackgroundRequest, backgroundAgentsNeedingInput, controllerRef, }) {
+     const [themeName] = useTheme();
++    // dsh-overrides 99 (PI.08.1): frame glyphs from appearance.inputBorderStyle
++    // (unset/unknown → 'rounded', the historical look). Declared UP FRONT so
++    // the early caret/arrow handlers (they run after render) and the expanded
++    // editor's width/chrome math see the same value. The channel re-emits, so
++    // a /settings pick re-renders this component live.
++    const inputBorderStyle = normalizeInputBorderStyle(channel.appearance?.inputBorderStyle);
++    // The expanded editor is a real Ink box: it draws side columns only when
++    // the style has a border (0 or 2 columns), which shifts the wrap budget.
++    const editorBorderCols = inkBorderObjectFor(inputBorderStyle) === undefined ? 0 : 2;
+     // Raw stdout writer for OSC 52 clipboard writes (selection copy) — must
+     // bypass the frame pipeline; null outside a mounted Ink App.
+     const writeRaw = React.useContext(TerminalWriteContext);
+@@ -1357,7 +1372,7 @@
+             // — keeping its visual column and clamping to the target row's
+             // end. Join rows are contiguous offsets, so `caretInText` /
+             // `clickToCursorOffset` are exact inverses there.
+-            const width = editorInputWidth(columns, value, expandedRef.current, vimEnabledRef.current, expandEnabled);
++            const width = editorInputWidth(columns, value, expandedRef.current, vimEnabledRef.current, expandEnabled, editorBorderCols);
+             // With a fold block the caret in the tail walks the TAIL's rows
+             // (the block is one atomic row); the first tail row steps over the
+             // block to its head.
+@@ -1417,7 +1432,7 @@
+             // a fold block (past its last row it falls through below), the
+             // HEAD (its last row steps over the atomic chip), else the whole
+             // value.
+-            const width = editorInputWidth(columns, value, expandedRef.current, vimEnabledRef.current, expandEnabled);
++            const width = editorInputWidth(columns, value, expandedRef.current, vimEnabledRef.current, expandEnabled, editorBorderCols);
+             if (block && cursor >= block.end) {
+                 const placed = caretInText(tail, width, cursor - block.end);
+                 if (placed.line < visualLines(tail, width).length - 1) {
+@@ -1921,7 +1936,7 @@
+     // show); the editor's vertical extent is the VISUAL (wrapped) row count.
+     const editorNoWidth = Math.max(2, String(Math.max(1, value.split('\n').length)).length);
+     const editorGutterCols = editorNoWidth + 3;
+-    const inputWidth = editorInputWidth(columns, value, expanded, vimEnabled, expandEnabled);
++    const inputWidth = editorInputWidth(columns, value, expanded, vimEnabled, expandEnabled, editorBorderCols);
+     // 展开态无视折叠块：全屏编辑就是为了看全文（foldBlock 状态保留，
+     // 收起后折叠显示恢复）。
+     const block = expanded ? null : foldBlock;
+@@ -1968,7 +1983,7 @@
+         : '';
+     const peekOpen = block !== null && hovered && !selectionActive;
+     // 展开态的编辑区行高预算：圆角边框 2 + 标题行 1 + 状态行 1 + 按钮行 1。
+-    const editorMaxRows = Math.max(1, terminalRows - EDITOR_CHROME_ROWS);
++    const editorMaxRows = Math.max(1, terminalRows - EDITOR_CHROME_BASE_ROWS - editorBorderCols);
+     if (expanded && caretVisualLine !== prevCaretLineRef.current) {
+         // A real caret move re-engages following after wheel browsing.
+         editorFreeScrollRef.current = false;
+@@ -2406,7 +2421,7 @@
+     // useInsertionEffect 发布：sink 的同步重渲染发生在 layout 阶段之前，
+     // useDeclaredCursor（layout effect）读到的新 ref 已指向编辑区 Box。
+     // 点击/拖拽坐标以内容区为原点（localCol 去掉行号槽宽度）。
+-    const editorNode = expanded ? (_jsxs(Box, { flexDirection: "column", width: "100%", height: "100%", borderStyle: "round", borderColor: promptAccent, backgroundColor: "toolCardBackground", children: [_jsxs(Box, { flexDirection: "row", flexShrink: 0, paddingLeft: 1, paddingRight: 1, children: [_jsx(Text, { bold: true, color: promptAccent, children: `✎ ${t('input-expand-editor-title')}` }), _jsx(Box, { flexGrow: 1 }), _jsx(Text, { dimColor: true, children: t('input-fold-stats', {
++    const editorNode = expanded ? (_jsxs(Box, { flexDirection: "column", width: "100%", height: "100%", borderStyle: inkBorderObjectFor(inputBorderStyle), borderColor: promptAccent, backgroundColor: "toolCardBackground", children: [_jsxs(Box, { flexDirection: "row", flexShrink: 0, paddingLeft: 1, paddingRight: 1, children: [_jsx(Text, { bold: true, color: promptAccent, children: `✎ ${t('input-expand-editor-title')}` }), _jsx(Box, { flexGrow: 1 }), _jsx(Text, { dimColor: true, children: t('input-fold-stats', {
+                             lines: value.split('\n').length,
+                             chars: value.length,
+                         }) })] }), _jsx(Box, { ref: valueBoxRef, flexDirection: "column", flexGrow: 1, flexShrink: 1, paddingLeft: 1, paddingRight: 1, onClick: (event) => {
+@@ -2478,7 +2478,7 @@
+                 // slot, blank when there is no notification. Unmounting it on
+                 // dismissal shrank the footer by a row and fed the inline
+                 // renderer's shrink branch (stale/duplicate scrollback rows).
+-                _jsx(Box, { height: 1, width: "100%", paddingLeft: 2, paddingRight: 1, flexDirection: "column", justifyContent: "flex-end", overflow: "hidden", children: _jsx(Box, { justifyContent: "flex-end", children: _jsx(Text, { color: lastNotification?.color, dimColor: !lastNotification?.color, wrap: "truncate", children: lastNotification?.text ?? ' ' }) }) }), _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: caretBlinkOn, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
++                _jsx(Box, { height: 1, width: "100%", paddingLeft: 2, paddingRight: 1, flexDirection: "column", justifyContent: "flex-end", overflow: "hidden", children: _jsx(Box, { justifyContent: "flex-end", children: _jsx(Text, { color: lastNotification?.color, dimColor: !lastNotification?.color, wrap: "truncate", children: lastNotification?.text ?? ' ' }) }) }), _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, borderStyle: inputBorderStyle, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: caretBlinkOn, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
+                                 event.stopImmediatePropagation();
+                                 toggleExpand();
+                             }, onMouseEnter: () => {
+@@ -2559,15 +2574,17 @@
+  * @param {boolean} expanded - fullscreen draft editor is open.
+  * @param {boolean} vimEnabled - vim badge is rendered.
+  * @param {boolean} expandEnabled - inline ⛶ affordance is rendered.
++ * @param {number} borderCols - expanded editor border columns, 0 or 2
++ *   (dsh-overrides 99: a borderless style drops the two side columns).
+  * @returns {number} usable columns for the text (>= 1).
+  */
+-function editorInputWidth(columns, text, expanded, vimEnabled, expandEnabled) {
++function editorInputWidth(columns, text, expanded, vimEnabled, expandEnabled, borderCols = 2) {
+     const vimBadgeCols = vimEnabled ? 7 : 0;
+     const logicalLines = Math.max(1, text.split('\n').length);
+     const editorNoWidth = Math.max(2, String(logicalLines).length);
+     const editorGutterCols = editorNoWidth + 3;
+     return expanded
+-        ? Math.max(1, columns - 4 - editorGutterCols)
++        ? Math.max(1, columns - 2 - borderCols - editorGutterCols)
+         : Math.max(1, columns - 3 - vimBadgeCols - (expandEnabled ? 2 : 0));
+ }
+ /**
+
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -5,6 +5,12 @@
+ import { POINTER } from '../cc/figures.js';
+ import { isValidThemeColor } from '../customTheme.js';
+ import { getThemeOptions } from './ThemePicker.js';
++// dsh-overrides 99 (PI.08.1): input-frame styles — the Border group lists each
++// style with a drawn preview; picking one writes appearance.inputBorderStyle.
++import { INPUT_BORDER_STYLE_IDS, DEFAULT_INPUT_BORDER_STYLE, getInputBorderStyle, normalizeInputBorderStyle, inputBorderPreviewRows } from '../inputBorderStyle.js';
++// The SAME accent chain the live prompt frame resolves (planMode > /color >
++// appearance.inputBorder > theme promptBorder), so the preview cannot drift.
++import { resolvePromptAccent } from './PromptInput.js';
+ // dsh-overrides 72: hub theme demo — the /theme picker's live preview zone
+ // (patch 64 v2) reused in the Theme row, painted with the CANDIDATE palette.
+ import { ThemePreview } from './ThemePreview.js';
+@@ -82,7 +88,7 @@
+             { id: 'hub-appearance', title: 'Appearance' },
+             { id: 'hub-effects', title: 'Effects' },
+             { id: 'hub-theme', title: 'Theme' },
+-            { id: 'hub-border', title: 'Border' },
++            { id: 'hub-border', title: 'Input border' },
+             { id: 'hub-spinner', title: 'Spinners' },
+             { id: 'hub-progress', title: 'Progress' },
+             { id: 'hub-lazy', title: 'MCP & Tools' },
+@@ -174,6 +180,19 @@
+                 parse: parseThemeColor,
+                 hint: 'Accent color of the input field border (#rrggbb / rgb() / ansi256()); empty — the theme key promptBorder. Validated by the customTheme forms; applied live.',
+             },
++            // dsh-overrides 99 (PI.08.1): the input frame STYLE — one row per
++            // style, each with a drawn preview box (painted in the live theme
++            // border color, the same accent the real frame uses). Enter applies
++            // + persists appearance.inputBorderStyle; the plugin watch re-emits
++            // live. Deliberately in the Border group — effects stay in theirs.
++            ...INPUT_BORDER_STYLE_IDS.map(styleId => ({
++                path: ['hub', 'inputBorderStyle', styleId],
++                label: `Input border: ${getInputBorderStyle(styleId).label}`,
++                kind: 'custom',
++                group: 'hub-border',
++                custom: { type: 'inputborder-style', styleId, demoLines: 3 },
++                hint: 'Input field frame style (glyph set). Enter — apply + persist (appearance.inputBorderStyle, live, no restart). Color always follows the theme border.',
++            })),
+             // ── Спиннеры ──
+             {
+                 path: ['spinner', 'main'],
+@@ -487,6 +506,9 @@
+         return _jsx(ThemeEntry, { field: field, focused: focused, bump: bump, rowSlot: rowSlot });
+     if (custom.type === 'spinner')
+         return _jsx(SpinnerEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
++    // dsh-overrides 99 (PI.08.1): input-border style preview/select.
++    if (custom.type === 'inputborder-style')
++        return _jsx(InputBorderStyleEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
+     // dsh-overrides 56: the invariant-8 minimum metric row.
+     if (custom.type === 'minimumMetric')
+         return _jsx(MinimumMetricEntry, { field: field, focused: focused, channel: channel, bump: bump, rowSlot: rowSlot });
+@@ -591,6 +613,46 @@
+     const demo = budget >= 1 ? (_jsxs(React.Fragment, { children: [_jsx(ThemePreview, { palette: demoPalette, displayName: demoDisplayName, rows: budget, columns: terminal.columns }), _jsx(Box, { height: 1, overflow: "hidden", children: _jsx(Text, { dimColor: true, wrap: "truncate-end", children: "←/→ live preview · enter commits (theme.json)" }) })] })) : null;
+     return (_jsxs(React.Fragment, { children: [rowSlot(row), focused && demo !== null ? _jsx(Box, { paddingLeft: 4, flexDirection: "column", overflow: "hidden", children: demo }) : null] }));
+ }
++/**
++ * dsh-overrides 99 (PI.08.1): input-border style row. Enter/space writes
++ * appearance.inputBorderStyle (settings.yaml) and the plugin watch applies it
++ * live — the same write path the other hub fields use. The row always shows a
++ * compact inline preview; while focused a three-row box demonstrates the
++ * style at full size, painted with the live theme's promptBorder — exactly
++ * the accent the real input frame uses, so the preview also shows the color
++ * following the theme.
++ */
++function InputBorderStyleEntry({ field, focused, channel, bump, rowSlot }) {
++    const styleId = field.custom?.styleId ?? DEFAULT_INPUT_BORDER_STYLE;
++    const current = normalizeInputBorderStyle(channel?.appearance?.inputBorderStyle);
++    const isCurrent = current === styleId;
++    const style = getInputBorderStyle(styleId);
++    const accent = resolvePromptAccent(channel?.mode?.plan === true, channel?.sessionColor, channel?.appearance?.inputBorder);
++    useInput((input, key) => {
++        if (!focused)
++            return;
++        if (key.return || (input === ' ' && !key.ctrl)) {
++            if (isCurrent)
++                return;
++            void writeDshSettings(channel, [{ op: 'set', path: ['appearance', 'inputBorderStyle'], value: styleId }]).then(ok => {
++                if (ok)
++                    bump();
++            });
++        }
++    });
++    // Inline preview in the row (6 cells) — the top edge of the style box.
++    const inline = style.id === 'none'
++        ? _jsx(Text, { dimColor: true, children: '(no frame)' })
++        : _jsx(Text, { color: accent, children: inputBorderPreviewRows(styleId, 6)[0] });
++    const row = (_jsxs(Box, { flexShrink: 1, children: [_jsx(Text, { color: focused ? 'suggestion' : undefined, bold: focused, children: pointer(focused) }), _jsx(Text, { bold: focused, wrap: "truncate-end", children: field.label }), _jsx(Box, { flexGrow: 1 }), _jsx(Box, { flexShrink: 0, marginRight: 1, children: inline }), _jsx(Text, { color: isCurrent ? 'success' : 'inactive', bold: focused, children: isCurrent ? '[✓]' : '[  ]' })] }));
++    // Focused demo: exactly three single-line rows (the settings window's line
++    // budget counts `demoLines`), so `none` keeps three rows too.
++    const rows = style.id === 'none'
++        ? [' '.repeat(18), '(no frame — the text area is borderless)', ' '.repeat(18)]
++        : inputBorderPreviewRows(styleId, 18);
++    const demo = (_jsx(Box, { flexDirection: 'column', children: rows.map((text, index) => (_jsx(Box, { height: 1, overflow: "hidden", children: _jsx(Text, { color: style.id === 'none' ? undefined : accent, dimColor: style.id === 'none', wrap: "truncate-end", children: text || ' ' }) }, index))) }));
++    return (_jsxs(React.Fragment, { children: [rowSlot(row), focused ? _jsx(Box, { paddingLeft: 4, overflow: "hidden", children: demo }) : null] }));
++}
+ /** Спиннер: ←/→ cycles the catalog (live frames), Enter writes spinner.<place>. */
+ function SpinnerEntry({ field, focused, channel, bump, rowSlot }) {
+     const place = field.custom?.place ?? 'main';
+
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -19,7 +19,7 @@
+ // dsh-overrides 33: the effect registry drives the schema's effects map.
+ import { EFFECT_KEYS } from '../animationsMode.js';
+ import { readEffectsPref } from '../effectsPrefs.js';
+-import { commitFullscreenFactoryMigration, planFullscreenFactoryMigration, readAppliedMigrations } from '../migrationPrefs.js';
++import { commitFullscreenFactoryMigration, planFullscreenFactoryMigration, readAppliedMigrations, commitInputBorderLegacyMigration, planInputBorderLegacyMigration } from '../migrationPrefs.js';
+ import { readModelPref } from '../modelPrefs.js';
+ import { explicitModelRoute, recordedModelRoute, resolveModelRoute, validateModelRoute } from '../modelRoute.js';
+ // dsh-overrides 46: the appearance hub's groups/fields ride the dsh-tui
+@@ -600,6 +600,11 @@
+                 powerline: Schema.union(['full', 'plain', 'off']).required(false),
+                 theme: Schema.string().required(false),
+                 inputBorder: Schema.string().required(false),
++                // dsh-overrides 99 (PI.08.1): the input frame GLYPH style —
++                // rounded | single | double | heavy | dashed | ascii | none.
++                // `inputBorder` still owns the COLOR (else the theme key
++                // promptBorder); unset keeps the historical rounded frame.
++                inputBorderStyle: Schema.union(['rounded', 'single', 'double', 'heavy', 'dashed', 'ascii', 'lines', 'underline', 'brackets', 'none']).required(false),
+                 // dsh-overrides 33: LIVE42 animation-wave mode ('full' =
+                 // all effects on; 'custom' = per-effect opt-out through
+                 // `effects`; 'off' = the wave static). env DSH_TUI_
+@@ -718,10 +723,15 @@
+             // key, which the channel's merge would read as "no change". Send
+             // both card-fill keys explicitly (undefined = unset) so clearing a
+             // field in /settings actually resets the live gate.
++            // dsh-overrides 99 (PI.08.1): same treatment for the input-frame
++            // pair — clearing the border color must fall back to the theme key
++            // and clearing the style must return to `rounded`, both live.
+             channel.setAppearance({
+                 ...merged,
+                 cardFill: settingsAppearance.cardFill,
+                 cardFillOpacity: settingsAppearance.cardFillOpacity,
++                inputBorder: settingsAppearance.inputBorder,
++                inputBorderStyle: settingsAppearance.inputBorderStyle,
+             });
+             // dsh-overrides 35: verb customization rides the same apply.
+             channel.setSpinnerVerbs(value.spinnerVerbs);
+@@ -777,8 +787,35 @@
+         if (fullscreenMigration === 'unset') {
+             channel.notify(t('settings-fullscreen-migrated'), { color: 'warning' });
+         }
++        // dsh-overrides 99 (PI.08.1): one-time cleanup of the border color that
++        // scripts/colab-dsh-up.sh used to PIN into settings.yaml
++        // (appearance.inputBorder '#7aa2f7'). A pinned color outranks the theme
++        // key at render time, so the input frame stopped following theme
++        // switches — the reported «border color is hardcoded» symptom. Clear it
++        // once; the migrations.json marker keeps a deliberate RE-pin standing.
++        const borderMigration = planInputBorderLegacyMigration(bootSettings.appearance?.inputBorder, readAppliedMigrations());
++        void commitInputBorderLegacyMigration(borderMigration, {
++            unset: () => settingsCtx.settings.mutate(tuiSettingsNs, [{ op: 'unset', path: ['appearance', 'inputBorder'] }]),
++        });
++        if (borderMigration === 'unset') {
++            channel.notify(t('settings-inputborder-migrated'), { color: 'warning' });
++        }
++        const withoutInputBorder = (appearance) => {
++            if (appearance === null || typeof appearance !== 'object')
++                return appearance;
++            const { inputBorder: staleInputBorder, ...rest } = appearance;
++            return rest;
++        };
+         const { fullscreen: staleFullscreen, ...migratedSettings } = bootSettings;
+-        apply(fullscreenMigration === 'unset' ? migratedSettings : bootSettings);
++        // Both migrations shadow their stale value out of the FIRST apply (the
++        // settings doc write above is async and must not race the boot paint).
++        const shadowedSettings = borderMigration === 'unset'
++            ? { ...migratedSettings, appearance: withoutInputBorder(migratedSettings.appearance) }
++            : migratedSettings;
++        const bootWithoutMigrations = borderMigration === 'unset'
++            ? { ...bootSettings, appearance: withoutInputBorder(bootSettings.appearance) }
++            : bootSettings;
++        apply(fullscreenMigration === 'unset' ? shadowedSettings : bootWithoutMigrations);
+         scope.watch(next => {
+             apply(next);
+             if (typeof next.fullscreen === 'boolean' && next.fullscreen !== bootedFullscreen) {
+
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -4470,6 +4470,7 @@
+             const changed = next.powerline !== state.appearance.powerline
+                 || next.theme !== state.appearance.theme
+                 || next.inputBorder !== state.appearance.inputBorder
++                || next.inputBorderStyle !== state.appearance.inputBorderStyle
+                 || next.animations !== state.appearance.animations
+                 || next.background !== state.appearance.background
+                 || next.cwdMode !== state.appearance.cwdMode
+
+--- a/lib/types/tuiDisplayPrefs.js
++++ b/lib/types/tuiDisplayPrefs.js
+@@ -8,6 +8,8 @@
+ // schema and the unit tests share ONE definition.
+ import Schema from '@deepseek-ai/schemastery';
+ import { isValidThemeColor } from './customTheme.js';
++// dsh-overrides 99 (PI.08.1): appearance.inputBorderStyle validation.
++import { isInputBorderStyle } from './inputBorderStyle.js';
+ // dsh-overrides 33: effect-map normalization lives with the registry
+ // (animationsMode has no imports back into this module — no cycle).
+ import { EFFECT_KEYS } from './animationsMode.js';
+@@ -274,10 +276,11 @@
+  * - theme: non-empty string after trim (availability is checked by the
+  *   consumer, ThemeProvider, which owns the theme catalog);
+  * - inputBorder: a customTheme color form (#rgb/#rrggbb/#rrggbbaa,
+- *   rgb(r,g,b), ansi256(n), ansi:name) after trim.
++ *   rgb(r,g,b), ansi256(n), ansi:name) after trim;
++ * - inputBorderStyle: a known frame style id (dsh-overrides 99).
+  */
+ export function normalizeAppearance(value) {
+-    const normalized = { powerline: undefined, theme: undefined, inputBorder: undefined, cardFill: undefined, cardFillOpacity: undefined };
++    const normalized = { powerline: undefined, theme: undefined, inputBorder: undefined, inputBorderStyle: undefined, cardFill: undefined, cardFillOpacity: undefined };
+     if (value === null || typeof value !== 'object' || Array.isArray(value))
+         return normalized;
+     const input = value;
+@@ -298,6 +301,10 @@
+         normalized.theme = input.theme.trim();
+     if (typeof input.inputBorder === 'string' && isValidThemeColor(input.inputBorder.trim()))
+         normalized.inputBorder = input.inputBorder.trim();
++    // dsh-overrides 99 (PI.08.1): the input frame glyph style. Unknown ids
++    // drop here (the render side normalizes to the 'rounded' default).
++    if (isInputBorderStyle(input.inputBorderStyle))
++        normalized.inputBorderStyle = input.inputBorderStyle;
+     // dsh-overrides 93 (TH.06.1): the card-fill gate. The schema transform
+     // already normalized these; keep the same defensive shape here because
+     // setAppearance merges partial configs over the previous state.
+
+--- a/lib/types/migrationPrefs.js
++++ b/lib/types/migrationPrefs.js
+@@ -19,6 +19,59 @@
+  */
+ export const FULLSCREEN_FACTORY_MIGRATION = 'fullscreen-factory-default';
+ /**
++ * dsh-overrides 99 (PI.08.1): the legacy input-border pin. The deploy script
++ * used to write `appearance.inputBorder: '#7aa2f7'` into settings.yaml, which
++ * outranks the theme key at render time — the input frame then never followed
++ * a theme switch. The first boot past this migration clears exactly that
++ * value once; the marker keeps a later deliberate re-pin (same color chosen
++ * by the user in /settings) standing.
++ */
++export const LEGACY_INPUT_BORDER_MIGRATION = 'input-border-legacy-pin';
++/** The value the deploy script injected; compared case-insensitively, trimmed. */
++export const LEGACY_INPUT_BORDER_COLOR = '#7aa2f7';
++/**
++ * Decide the legacy input-border cleanup from the RESOLVED appearance value:
++ *  - `done`  — marker present: never touch the user layer again;
++ *  - `unset` — exactly the injected legacy pin: clear it (caller shadows it
++ *     out of the first apply, then the async settings write persists the
++ *     removal);
++ *  - `mark`  — any other value (user choice or unset): record the marker so a
++ *     later '#7aa2f7' written on purpose is never mistaken for the injection.
++ * @param inputBorder - Resolved `appearance.inputBorder` value.
++ * @param migrations - Applied-migration map.
++ * @returns 'done' | 'unset' | 'mark'.
++ */
++export function planInputBorderLegacyMigration(inputBorder, migrations) {
++    if (migrations[LEGACY_INPUT_BORDER_MIGRATION] !== undefined)
++        return 'done';
++    return typeof inputBorder === 'string' && inputBorder.trim().toLowerCase() === LEGACY_INPUT_BORDER_COLOR
++        ? 'unset'
++        : 'mark';
++}
++/**
++ * Persist the input-border migration's side effects. For `unset` the marker
++ * lands only after the settings write succeeds — a failed write stays
++ * unmarked and the next boot retries. Never rejects.
++ * @param plan - Decision from {@link planInputBorderLegacyMigration}.
++ * @param options - `unset` thunk issuing the settings write; `dir` injects the
++ *   prefs directory for tests.
++ */
++export async function commitInputBorderLegacyMigration(plan, options) {
++    if (plan === 'done')
++        return;
++    if (plan === 'mark') {
++        markMigrationApplied(LEGACY_INPUT_BORDER_MIGRATION, options.dir);
++        return;
++    }
++    try {
++        await options.unset();
++        markMigrationApplied(LEGACY_INPUT_BORDER_MIGRATION, options.dir);
++    }
++    catch {
++        // Unmarked on purpose: retried next boot.
++    }
++}
++/**
+  * Read the applied-migration map.
+  * @param dir - Prefs directory (injectable for tests).
+  * @returns Parsed migration map; empty on any read/parse failure.
+
+--- a/lib/types/i18n.js
++++ b/lib/types/i18n.js
+@@ -661,6 +661,7 @@
+     'settings-unavailable': { zh: '设置服务未挂载——只读', en: 'settings service absent — read-only' },
+     'settings-empty': { zh: '没有可配置的插件设置（尚无插件注册设置区块）', en: 'No configurable plugin settings (no plugin has registered a section)' },
+     'settings-group-empty': { zh: '此分组没有可配置字段', en: 'No configurable fields in this group' },
++    'settings-inputborder-migrated': { zh: '输入框边框已恢复为主题色（旧的固定色已清除）；可在 /settings 重新指定', en: 'Input border now follows the theme (the old pinned color was cleared); set a custom color again in /settings' },
+     'settings-section-unavailable': { zh: '命名空间未注册', en: 'namespace not served' },
+     'settings-badge-restart': { zh: '重启生效', en: 'applies on restart' },
+     'settings-badge-dirty': { zh: '未保存', en: 'unsaved' },
+
+--- /dev/null
++++ b/lib/types/inputBorderStyle.js
+@@ -0,0 +1,242 @@
++/**
++ * dsh-overrides 99 (PI.08.1): input-field frame styles.
++ *
++ * The prompt input is drawn by EffortInputBorder as a top/bottom-only frame
++ * (no side columns — the editor owns the full width between them). A style
++ * is the glyph set for those two rows: the two top corners plus the
++ * horizontal fill, then the two bottom corners. The expanded editor (a real
++ * Ink box) takes the same custom border-style object, so both surfaces show
++ * the identical glyph set.
++ *
++ * Color is NOT part of a style: it always comes from the theme
++ * (`promptBorder`, or the documented /color / appearance.inputBorder
++ * overrides) so switching themes recolors the frame without a restart.
++ *
++ * Pure data + width helpers; consumers:
++ *  - EffortInputBorder — the live frame,
++ *  - PromptInput — passes channel.appearance.inputBorderStyle down,
++ *  - hubSettings — the /settings Border group (previews + writes),
++ *  - tuiDisplayPrefs / dsh-adapter plugin — validation.
++ */
++import { stringWidth } from './ink/stringWidth.js';
++/**
++ * Display order of the styles in the hub. Every horizontal/vertical glyph in
++ * these sets is one column wide, but the render helpers still measure with
++ * stringWidth so a future wide-glyph style cannot desync the frame width.
++ */
++export const INPUT_BORDER_STYLE_IDS = [
++    'rounded',
++    'single',
++    'double',
++    'heavy',
++    'dashed',
++    'ascii',
++    'lines',
++    'underline',
++    'brackets',
++    'none',
++];
++/** The pre-existing frame look — an unset/unknown value resolves here. */
++export const DEFAULT_INPUT_BORDER_STYLE = 'rounded';
++/** Style id → glyph set. `ink` is the native Ink borderStyle for the expanded editor. */
++export const INPUT_BORDER_STYLES = {
++    rounded: {
++        id: 'rounded',
++        label: 'rounded',
++        topLeft: '╭',
++        topRight: '╮',
++        bottomLeft: '╰',
++        bottomRight: '╯',
++        horizontal: '─',
++        vertical: '│',
++        ink: 'round',
++    },
++    single: {
++        id: 'single',
++        label: 'single',
++        topLeft: '┌',
++        topRight: '┐',
++        bottomLeft: '└',
++        bottomRight: '┘',
++        horizontal: '─',
++        vertical: '│',
++        ink: 'single',
++    },
++    double: {
++        id: 'double',
++        label: 'double',
++        topLeft: '╔',
++        topRight: '╗',
++        bottomLeft: '╚',
++        bottomRight: '╝',
++        horizontal: '═',
++        vertical: '║',
++        ink: 'double',
++    },
++    heavy: {
++        id: 'heavy',
++        label: 'heavy',
++        topLeft: '┏',
++        topRight: '┓',
++        bottomLeft: '┗',
++        bottomRight: '┛',
++        horizontal: '━',
++        vertical: '┃',
++        ink: 'bold',
++    },
++    dashed: {
++        id: 'dashed',
++        label: 'dashed',
++        topLeft: '┌',
++        topRight: '┐',
++        bottomLeft: '└',
++        bottomRight: '┘',
++        horizontal: '┄',
++        vertical: '┆',
++        ink: 'single',
++    },
++    ascii: {
++        id: 'ascii',
++        label: 'ASCII',
++        topLeft: '+',
++        topRight: '+',
++        bottomLeft: '+',
++        bottomRight: '+',
++        horizontal: '-',
++        vertical: '|',
++        ink: 'classic',
++    },
++    lines: {
++        id: 'lines',
++        label: 'lines',
++        inlineOnly: true,
++        topLeft: '',
++        topRight: '',
++        bottomLeft: '',
++        bottomRight: '',
++        horizontal: '─',
++        vertical: '',
++        ink: undefined,
++    },
++    underline: {
++        id: 'underline',
++        label: 'underline',
++        inlineOnly: true,
++        topLeft: '',
++        topRight: '',
++        bottomLeft: '',
++        bottomRight: '',
++        horizontal: '─',
++        vertical: '',
++        ink: undefined,
++        topRow: false,
++    },
++    brackets: {
++        id: 'brackets',
++        label: 'brackets',
++        inlineOnly: true,
++        topLeft: '[',
++        topRight: ']',
++        bottomLeft: '[',
++        bottomRight: ']',
++        horizontal: ' ',
++        vertical: '',
++        ink: undefined,
++    },
++    none: {
++        id: 'none',
++        label: 'none',
++        topLeft: '',
++        topRight: '',
++        bottomLeft: '',
++        bottomRight: '',
++        horizontal: '',
++        vertical: '',
++        ink: undefined,
++    },
++};
++/** Whether a value names a known border style. */
++export function isInputBorderStyle(value) {
++    return typeof value === 'string' && Object.prototype.hasOwnProperty.call(INPUT_BORDER_STYLES, value);
++}
++/** Resolve a settings value to a known style id (unknown/empty → default). */
++export function normalizeInputBorderStyle(value) {
++    return isInputBorderStyle(value) ? value : DEFAULT_INPUT_BORDER_STYLE;
++}
++/** Style id → glyph set (unknown ids get the default set). */
++export function getInputBorderStyle(value) {
++    return INPUT_BORDER_STYLES[normalizeInputBorderStyle(value)];
++}
++/** The native Ink borderStyle for the expanded editor (undefined = no border). */
++export function inkBorderStyleFor(value) {
++    return getInputBorderStyle(value).ink;
++}
++/**
++ * The expanded editor is a real Ink box (it has side columns), so it takes a
++ * CUSTOM border-style object with the same glyphs as the inline frame —
++ * `dashed`/`ascii`/`heavy` stay visually identical in both surfaces instead
++ * of falling back to a native approximation. `none` → no border.
++ * @param value - Style id.
++ * Inline-only styles (`lines`/`underline`/`brackets`) also return undefined:
++ * their shapes depend on the inline row layout (full-width rules, edge
++ * brackets without side columns), which an Ink box cannot reproduce.
++ * @returns An Ink border-style object, or undefined for `none`/inline-only styles.
++ */
++export function inkBorderObjectFor(value) {
++    const style = getInputBorderStyle(value);
++    if (style.id === 'none' || style.inlineOnly === true)
++        return undefined;
++    return {
++        top: style.horizontal,
++        bottom: style.horizontal,
++        left: style.vertical,
++        right: style.vertical,
++        topLeft: style.topLeft,
++        topRight: style.topRight,
++        bottomLeft: style.bottomLeft,
++        bottomRight: style.bottomRight,
++    };
++}
++/**
++ * Fill exactly `columns` terminal columns with a repeated glyph. A glyph
++ * wider than one column never overflows the budget: whole glyphs repeat and
++ * the remainder is padded with spaces (the frame stays width-stable).
++ * @param glyph - The repeat unit (e.g. '─').
++ * @param columns - Target width in terminal cells.
++ * @returns A string whose display width equals `columns`.
++ */
++export function repeatToWidth(glyph, columns) {
++    const width = Math.max(0, Math.floor(columns));
++    if (width === 0)
++        return '';
++    if (typeof glyph !== 'string' || glyph === '')
++        return ' '.repeat(width);
++    const glyphWidth = stringWidth(glyph);
++    if (glyphWidth <= 0)
++        return ' '.repeat(width);
++    const count = Math.floor(width / glyphWidth);
++    return glyph.repeat(count) + ' '.repeat(width - count * glyphWidth);
++}
++/**
++ * Three plain preview rows (top/middle/bottom) of a style box, `width` cells
++ * wide. `none` (and degenerate widths) returns three empty rows so callers
++ * keep a stable row count.
++ * @param styleId - Style id.
++ * @param width - Box width in terminal cells (>= 2 for a visible frame).
++ * @returns [top, middle, bottom] rows.
++ */
++export function inputBorderPreviewRows(styleId, width) {
++    const style = getInputBorderStyle(styleId);
++    const total = Math.max(2, Math.floor(width));
++    if (style.id === 'none')
++        return ['', '', ''];
++    const leftW = stringWidth(style.topLeft);
++    const rightW = stringWidth(style.topRight);
++    const inner = Math.max(0, total - leftW - rightW);
++    const edge = (left, right) => left + repeatToWidth(style.horizontal, inner) + right;
++    return [
++        style.topRow === false ? '' : edge(style.topLeft, style.topRight),
++        style.vertical + ' '.repeat(inner) + style.vertical,
++        style.bottomRow === false ? '' : edge(style.bottomLeft, style.bottomRight),
++    ];
++}

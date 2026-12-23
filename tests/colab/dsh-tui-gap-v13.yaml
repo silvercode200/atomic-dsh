@@ -1,0 +1,857 @@
+program: dsh-tui-gap-v13
+# suite_version: 13 (2026-11-07, TG-DSH-TESTGAP-20261107 / node v13-detectors):
+# НОВЫЙ сьют закрытия H-пробелов по .claude/handoff/20261104/TEST-GAP-PLAN.md
+# §Wave 2 (строки 3/5/6/7/20 таблицы §1). 6 детекторов, всё поверх
+# live-стека (деплой через colab-dsh-up.sh --fake-model --target current,
+# как у v12). Формат = v12 (suite-режим: setup/tests/teardown, schemaVersion 2);
+# suite_version живёт в ЭТОМ комментарии — в схеме сьюта такого поля нет
+# (extra="forbid"), поля формата: program/schemaVersion/lane/vars/env/
+# setup/tests/teardown/params. Режим INLINE (parity fullscreen:false).
+#   Счёт: 6 детекторов; substeps = 11 (setup) + 2+3+3+3+3+2 (tests) = 27.
+# Каталог $work/$frames ОТДЕЛЬНЫЙ от v12 (/root/dsh-gap13*) — параллельный
+# прогон с v12 на той же VM не конфликтует по файлам и артефактам.
+#
+# Детектор → пробел (строка §1) → суть:
+#   i18n_switch            (стр. 3, HB.10.1/.2)  10 Enter по строке Language в
+#                          /settings: полный цикл zh→en→ru→es (×2, финиш en,
+#                          чтобы остаток сьюта шёл на en); оракул: 4 native-
+#                          имени в кадрах, ноль raw-i18n-ключей (goal-todo-…),
+#                          чипы «‹ … ›» не переносятся (переполнение), после
+#                          2×Esc промпт жив.
+#   effects_persist        (стр. 20, HB.01.1/46/65) /effects (= alias в
+#                          settings-экран на группу hub-effects, патч 46):
+#                          тумблер inputBorderBreath (settings.yaml
+#                          appearance.effects + animations:custom) И
+#                          Minimum metric (effects.json, minimumMetric) →
+#                          рестарт TUI → оба значения живы. ВНИМАНИЕ: wording
+#                          плана «тумблеры→effects.json» старее патча 46 —
+#                          живой тумблер эффектов пишет settings.yaml;
+#                          effects.json остался у minimumMetric. Детектор
+#                          закрывает ОБА пути. MD5-детерминизм секции effects.
+#   plan_to_transcript_full (стр. 10, PI.05.4) /plan on + SCENARIO:gap-plan
+#                          (exit_plan_mode, 34 шага × ~260 симв. с хвостовыми
+#                          маркерами TAIL-N-MARKER): план В ТЕЛЕ транскрипта
+#                          (scrollback), шаги 1..34 без 240-симв. клипа,
+#                          опции вопроса ПОД планом, низ без взрыва.
+#   lazy_hub_mcp           (стр. 7, HB.08/HB.08.1) setup пишет lazy-config.json
+#                          (сервер gap-lazy-probe, mode always-on) + probe-
+#                          заглушку; в /settings → MCP & Tools → строка сервера
+#                          Enter: always-on→lazy, cordis.patch.yml перегенерён;
+#                          рестарт (boot без исключения) → SCENARIO:gap-lazy-
+#                          activate (tool_use mcp__gap-lazy-probe__activate) →
+#                          лог спавна probe-заглушки = тул доехал до каталога.
+#   resume_crash_recovery  (стр. 5, CH.10.1) ход с маркером истории → pkill
+#                          (крах) → рестарт → /resume → Enter: сессия в списке
+#                          (не «no resumable sessions»), «Session resumed»,
+#                          маркер истории виден = история восстановлена.
+#   narrow_resize_39       (стр. 6, IL.08.1) серия 120→60→39→80 (y=43) с
+#                          t0/t1 фазами: по geometry-трейсу innerHeight ≤
+#                          высоты панели в КАЖДОЙ фазе (взрыв 81-118 строк —
+#                          RED), кадры живы, latch-сброс на sane-ширине
+#                          (финальный кадр 80 после ≥2.5с idle).
+# Требования к VM — как у v12: dsh-fake-llm на :8787 (deploy --fake-model),
+# /root/.dsh-live-target, tmux. Сьют сам перезапускает fake-сервер (новые
+# сценарии грузятся ТОЛЬКО на старте сервера) — через панель tmux, НЕ через
+# `&` в exec-канале (memory colab-exec-chunk-channel).
+# ВНИМАНИЕ (v12-канон): тело heredoc-блоков НЕ содержит $переменных программы
+# сьюта — executor раскрывает их в тексте шага ДО отправки на VM. Внутри
+# <<'PYEOF'/'JSONEOF'/'MJSEOF' — только литералы и абсолютные пути.
+# После сьюта: parity-перезапись dsh-tui секции любым следующим прогоном
+# сносит lang/effects-мутации (self-healing); cordis.patch.yml и lazy-config
+# восстанавливает teardown.
+schemaVersion: 2
+lane: colab
+vars:
+  sess: dsh-gap13
+  frames: /root/dsh-gap13-frames
+  mode: /root/dsh-gap13-frames/mode
+  work: /root/dsh-gap13
+  pin: /tmp/dsh-pin-trace.log
+
+setup:
+  - id: dirs_init
+    run: 'mkdir -p $frames $mode $work && rm -f $frames/*.txt $frames/*.ansi $work/*.txt $work/*.py $work/*.tsv $work/*.json $work/*.log $work/*.marker $work/nav-*.txt $work/cordis.patch.yml.bak* && echo DIRS_OK'
+    timeout: 180
+    idempotent: true
+    retry: 2
+  - id: sess_kill
+    run: 'tmux kill-session -t $sess 2>/dev/null; true'
+    timeout: 180
+    ignore_error: true
+    idempotent: true
+    retry: 2
+  # Пустая панель-оболочка (без команды) — как в v12: send-keys уходит в shell
+  # панели. Геометрия юзера: 47×43.
+  - id: sess_new
+    run: 'tmux kill-session -t $sess 2>/dev/null; true; tmux new-session -d -s $sess -x 47 -y 43'
+    timeout: 180
+    idempotent: true
+    retry: 2
+  - id: term_overrides
+    run: 'tmux set -as terminal-overrides ",xterm-256color:Tc"'
+    timeout: 180
+    idempotent: true
+    retry: 2
+  # --- Парити-слой: юзер-dsh-tui-секция → /root/.dsh/settings.yaml ---------
+  # Дословно из v12 (incl. boolean animations:false — патч 66 v2 маппит на
+  # границе схемы; «keeps the last good section»-ловушка закрыта).
+  - id: parity_settings
+    run: |-
+      cp /root/.dsh/settings.yaml /root/.dsh/settings.yaml.parity-backup 2>/dev/null || true
+      awk '/^dsh-tui:/{s=1} s==1 && /^[^[:space:]#]/ && !/^dsh-tui:/{s=0} s==0{print}' /root/.dsh/settings.yaml > /root/.dsh/settings.yaml.new
+      cat >> /root/.dsh/settings.yaml.new <<'TUIEOF'
+      dsh-tui:
+        statusBar:
+          tokens: false
+          compact: false
+          contextBar: false
+          mode: true
+          trajectory: true
+          shortcutHint: false
+          activity: false
+          cache: false
+          gitBranch: false
+          compactThresholdRatio: 0.4768
+          tps: false
+          sessionTitle: false
+          sessionId: false
+          cwd: true
+          ctxBarMode: percent-only
+        fullscreen: false
+        minimal: false
+        toolBackground: subtle
+        appearance:
+          powerline: full
+          theme: tokyonight-moon
+          inputBorder: "#7aa2f7"
+          animations: false
+      TUIEOF
+      mv /root/.dsh/settings.yaml.new /root/.dsh/settings.yaml
+      cp /root/.dsh/settings.yaml $mode/settings-parity.txt
+      grep -n 'fullscreen' /root/.dsh/settings.yaml > $mode/settings-fullscreen-parity.txt 2>/dev/null || echo 'NO_FULLSCREEN_KEY' > $mode/settings-fullscreen-parity.txt
+      grep -n 'animations' /root/.dsh/settings.yaml > $mode/settings-animations-parity.txt 2>/dev/null || echo 'NO_ANIMATIONS_KEY' > $mode/settings-animations-parity.txt
+      echo PARITY_APPLIED
+    timeout: 180
+    idempotent: true
+    retry: 2
+  # --- Парити-маркер миграции: fullscreen-factory-default = done ------------
+  - id: parity_marker
+    run: |-
+      mkdir -p /root/.dsh-tui
+      if [ ! -f /root/.dsh-tui/migrations.json ]; then
+        printf '{\n  "fullscreen-factory-default": "2026-08-29T00:00:00.000Z",\n  "input-border-legacy-pin": "2026-11-01T00:00:00.000Z"\n}\n' > /root/.dsh-tui/migrations.json
+      fi
+      cp /root/.dsh-tui/migrations.json $mode/migrations-at-parity.json 2>/dev/null || echo MARKER_ABSENT > $mode/migrations-at-parity.json
+      test -f /root/.dsh-tui/migrations.json && echo MARKER_PRESENT
+    timeout: 180
+    idempotent: true
+    retry: 2
+  # --- Новые сценарии fake-llm (gap-plan, gap-lazy-activate) -----------------
+  # Сценарии грузятся ОДИН раз на старте сервера → пишем JSON, рестарт ниже.
+  # gap-plan: exit_plan_mode с 34 шагами; каждый шаг ~260 симв. > 240 —
+  # хвостовой TAIL-N-MARKER выживает только БЕЗ клипа PI.05.4 (full:true).
+  # План генерится python-циклом (текст шага ~10К — в heredoc не влезает
+  # в транспорт одним чанком).
+  - id: fake_gap_scenarios
+    run: |-
+      python3 - <<'PYEOF'
+      import json
+      pad = ('подробное описание шага плана с деталями реализации и проверки '
+             'инварианта в подсистеме, с конкретикой и доказательством ')
+      lines = []
+      for i in range(1, 35):
+          lines.append('Шаг {}. GAP-PLAN-STEP-{}: {}TAIL-{}-MARKER'.format(
+              i, i, pad * 3, i))
+      plan = '\n'.join(lines)
+      scenario = {
+          'name': 'gap-plan',
+          'description': 'exit_plan_mode с длинным планом (34 шага, строки >240 симв.) для PI.05.4 план-в-транскрипт',
+          'usage': {
+              'input_tokens': 2400,
+              'output_tokens': 1600,
+              'cache_read_input_tokens': 1800,
+              'cache_creation_input_tokens': 400,
+          },
+          'segments': [
+              {'thinking': ['Пользователь просит план. Составлю 34 шага и подам через exit_plan_mode.']},
+              {'text': ['Вот мой план — подаю его на согласование.\n']},
+              {'tool_use': {
+                  'name': 'exit_plan_mode',
+                  'input': {'plan': plan},
+              }},
+          ],
+      }
+      path = '/root/dsh-fake-llm/scenarios/gap-plan.json'
+      with open(path, 'w', encoding='utf-8') as fh:
+          fh.write(json.dumps(scenario, ensure_ascii=False, indent=2) + '\n')
+      print('GAP_PLAN_SCENARIO_WRITTEN', len(plan))
+      PYEOF
+      cat > /root/dsh-fake-llm/scenarios/gap-lazy-activate.json <<'JSONEOF'
+      {
+        "name": "gap-lazy-activate",
+        "description": "Активация lazy-MCP сервера gap-lazy-probe: tool_use mcp__gap-lazy-probe__activate + финальный текст-маркер GAP-LAZY-ACTIVE",
+        "usage": {
+          "input_tokens": 1900,
+          "output_tokens": 420,
+          "cache_read_input_tokens": 1400,
+          "cache_creation_input_tokens": 300
+        },
+        "segments": [
+          { "thinking": ["Сервер gap-lazy-probe в lazy-режиме. Вызову тул активации."] },
+          { "text": ["Вызываю активацию MCP-сервера gap-lazy-probe.\n"] },
+          { "tool_use": { "name": "mcp__gap-lazy-probe__activate", "input": {} } },
+          { "text": ["GAP-LAZY-ACTIVE: активация выполнена, сервер запущен.\n"] }
+        ]
+      }
+      JSONEOF
+      python3 -c 'import json; a=json.load(open("/root/dsh-fake-llm/scenarios/gap-plan.json")); b=json.load(open("/root/dsh-fake-llm/scenarios/gap-lazy-activate.json")); assert a["segments"][2]["tool_use"]["name"]=="exit_plan_mode" and b["segments"][2]["tool_use"]["name"]=="mcp__gap-lazy-probe__activate"; print("GAP_SCENARIOS_VALID")'
+    timeout: 180
+    idempotent: true
+    retry: 2
+  # --- lazy-config.json + probe-заглушка (детектор lazy_hub_mcp) -------------
+  # Сервер 'gap-lazy-probe' стартует в always-on (cordis не тронут до тумблера
+  # в хабе). Рестарт dsh ПОСЛЕ тумблера подхватит перегенерённый cordis.patch.yml
+  # с lazy-энтри (failOnStartupError:false). cordis.patch.yml бэкапим для teardown.
+  - id: lazy_config_setup
+    run: |-
+      mkdir -p /root/.dsh/profiles/dsh-tui
+      cp /root/.dsh/profiles/dsh-tui/cordis.patch.yml $work/cordis.patch.yml.bak 2>/dev/null || echo NO_CORDIS_BEFORE > $work/cordis.patch.yml.bak.absent
+      cat > /root/.dsh/profiles/dsh-tui/lazy-config.json <<'JSONEOF'
+      {
+        "manager": false,
+        "lazy-skills": true,
+        "spot": false,
+        "servers": [
+          {
+            "name": "gap-lazy-probe",
+            "mode": "always-on",
+            "transport": "stdio",
+            "command": "node",
+            "args": ["/root/dsh-gap13/gap-lazy-probe.mjs"]
+          }
+        ]
+      }
+      JSONEOF
+      cat > /root/dsh-gap13/gap-lazy-probe.mjs <<'MJSEOF'
+      // gap-lazy-probe — stdio-заглушка MCP-сервера для детектора lazy_hub_mcp.
+      // Единственная задача: доказать факт спавна активатором
+      // @yilinxiao/dsh-mcp-lazy (тул mcp__gap-lazy-probe__activate): пишет одну
+      // строку в лог и живёт 5с. MCP-рукопожатие НЕ поддерживается намеренно —
+      // сгенерированный cordis-энтри несёт failOnStartupError:false, старт без
+      // протокола легитимно переносится (спавн уже доказан логом).
+      import fs from 'node:fs';
+      try {
+          fs.writeFileSync('/root/dsh-gap13/gap-lazy-spawn.log',
+              'spawn ' + new Date().toISOString() + ' argv=' + JSON.stringify(process.argv) + '\n');
+      } catch { /* не роняем активацию из-за лога */ }
+      setTimeout(() => process.exit(0), 5000);
+      MJSEOF
+      python3 -c 'import json; c=json.load(open("/root/.dsh/profiles/dsh-tui/lazy-config.json")); assert c["servers"][0]["name"]=="gap-lazy-probe" and c["servers"][0]["mode"]=="always-on" and c["manager"] is False; print("LAZY_CFG_OK")'
+    timeout: 180
+    idempotent: true
+    retry: 2
+  # --- Рестарт fake-сервера (подхватить новые сценарии) ----------------------
+  # pkill с [.] в паттерне (memory colabctl-pkill-self-match: обёртка не
+  # матчится). Демон стартует ЧЕРЕЗ ПАНЕЛЬ tmux (bash -c … &): exec-канал не
+  # держит процесс (memory colab-exec-chunk-channel — `&`/setsid в vm_sh
+  # клинит канал ~10 мин). cwd панели не меняется (bash -c), конфиг и сценарии
+  # резолвятся от TOOL_ROOT, не от cwd. Гейт: /health + оба сценария в списке.
+  - id: fake_gap_relaunch
+    run: |-
+      pkill -f 'dsh-fake-llm/server[.]mjs' 2>/dev/null || true
+      sleep 1
+      tmux send-keys -t $sess "bash -c 'cd /root/dsh-fake-llm && exec env PORT=8787 STREAM_TOTAL_MS=45000 node /root/dsh-fake-llm/server.mjs' > /root/dsh-fake-llm/server.log 2>&1 < /dev/null &" Enter
+      sleep 2
+      for w in $(seq 1 20); do
+        curl -s http://127.0.0.1:8787/health 2>/dev/null | grep -q '"ok":true' && break
+        sleep 1
+      done
+      curl -s http://127.0.0.1:8787/health > $work/fake-health.json 2>/dev/null || echo HEALTH_UNREACHABLE > $work/fake-health.json
+      grep -q 'gap-plan' $work/fake-health.json && grep -q 'gap-lazy-activate' $work/fake-health.json && echo FAKE_SCENARIOS_LOADED
+    timeout: 180
+    idempotent: true
+    retry: 2
+  # --- Запуск TUI (fake-роут, pin-trace, geometry-trace) + самовосст. boot --
+  # Дословно v12 boot_launch (flaky-boot: kill + relaunch до 3 попыток),
+  # трейс-путь — свой ($work/geo.jsonl), ротация 8МБ → geo.jsonl.1.
+  - id: boot_launch
+    run: |-
+      dsh_launch() {
+        rm -f $pin $work/geo.jsonl $work/geo.jsonl.1
+        rm -f /root/.dsh-tui/mouse-debug.log
+        tmux send-keys -t $sess "FAKE_LLM_KEY=fake-local-key DSH_TUI_DEBUG_MOUSE=1 DSH_TUI_PIN_TRACE=1 DSH_TUI_GEOMETRY_TRACE=$work/geo.jsonl dsh --profile $(cat /root/.dsh-live-target) 2>/root/dsh-boot-gap13.err" Enter
+      }
+      boot_poll() {
+        for i in $(seq 1 $1); do
+          tmux capture-pane -p -t $sess > $mode/boot.txt
+          if grep -qE '❯|for shortcuts' $mode/boot.txt; then return 0; fi
+          sleep 1
+        done
+        return 1
+      }
+      dsh_launch
+      for attempt in 1 2 3; do
+        if boot_poll 60; then echo "BOOT_READY (attempt $attempt)"; exit 0; fi
+        echo "BOOT_RETRY attempt=$attempt: hung TUI, kill + relaunch"
+        tmux send-keys -t $sess C-c 2>/dev/null || true
+        sleep 1
+        pkill -f '/usr/local/bin/dsh --profile' 2>/dev/null || true
+        sleep 2
+        tmux send-keys -t $sess reset Enter 2>/dev/null || true
+        sleep 1
+        dsh_launch
+      done
+      echo NOT_READY
+      exit 1
+    timeout: 320
+    idempotent: true
+    retry: 2
+  # Warmup: первый turn глотает SCENARIO-маркер; непустая история для /resume.
+  - id: warmup_short
+    run: |-
+      tmux capture-pane -p -t $sess | { grep -c '●' > $work/warmup-base.txt || true; }; true
+      tmux send-keys -t $sess "SCENARIO:short привет, ответь кратко" Enter
+      base=$(cat $work/warmup-base.txt)
+      for w in $(seq 1 45); do
+        tmux capture-pane -p -t $sess > $work/warmup-done.txt
+        n=$(grep -c '●' $work/warmup-done.txt || true)
+        [ "$n" -gt "$base" ] && { echo WARMUP_DONE; exit 0; }
+        sleep 2
+      done
+      echo WARMUP_TIMEOUT
+      exit 1
+    timeout: 180
+    idempotent: true
+    retry: 2
+
+tests:
+  # --- i18n_switch (стр. 3): полный цикл языков в /settings -------------------
+  # Lang-строка group-less в корневом списке (HB.11.1 → секция system, но
+  # голый /settings показывает group-less поля ВСЕХ секций) — первый ряд,
+  # фокус на открытии. 10 Enter = 2 полных цикла zh→en→ru→es, финиш 'en'
+  # (язык на выходе = стартовый для остальных детекторов). Каждая итерация:
+  # capture после Enter (label/value уже сменились — рендер живой).
+  # Оракул: 4 native-имени в кадрах; ноль raw-ключей i18n (утечки вида
+  # «goal-todo-…»); каждая строка с «‹» содержит и «›» (чип не перенесён =
+  # нет переполнения строки на w47); после 2×Esc промпт жив.
+  - name: i18n_switch
+    steps:
+      - run: |-
+          nav_to() {
+            for i in $(seq 1 40); do
+              tmux capture-pane -p -t $sess > $work/nav-i18n.txt
+              grep -qE "❯.*($1)" $work/nav-i18n.txt && return 0
+              tmux send-keys -t $sess Down; sleep 0.3
+            done
+            return 1
+          }
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          tmux send-keys -t $sess /settings; sleep 0.5; tmux send-keys -t $sess Enter; sleep 2
+          nav_to '界面语言|UI language|Язык интерфейса|Idioma de la interfaz' || { echo I18N_LANG_ROW_NOT_FOUND; exit 1; }
+          for N in 1 2 3 4 5 6 7 8 9 10; do
+            tmux send-keys -t $sess Enter; sleep 0.9
+            tmux capture-pane -p -t $sess > $frames/i18n-cycle-$N.txt
+          done
+          tmux capture-pane -p -t $sess > $frames/i18n-final.txt
+          tmux send-keys -t $sess Escape; sleep 0.25; tmux send-keys -t $sess Escape; sleep 1
+          tmux capture-pane -p -t $sess > $frames/i18n-closed.txt
+          echo I18N_CYCLE_DONE
+        timeout: 300
+        idempotent: true
+        retry: 2
+      - run: |-
+          leaks=0; empties=0
+          for N in $(seq 1 10); do
+            F=$frames/i18n-cycle-$N.txt
+            if [ ! -s "$F" ]; then empties=$((empties+1)); continue; fi
+            n=$(grep -cE 'goal-todo-|settings-saved|cmd-desc-|plan-review-inline|resume-none-in-cwd|settings-field-invalid|mcp-none-configured|lang-switch' "$F" || true)
+            leaks=$((leaks+n))
+          done
+          native=0
+          for L in 中文 English Русский Español; do
+            found=0
+            for N in $(seq 1 10); do
+              if [ -s $frames/i18n-cycle-$N.txt ] && grep -q "$L" $frames/i18n-cycle-$N.txt; then found=1; fi
+            done
+            [ "$found" = 1 ] && native=$((native+1))
+          done
+          chipwrap=0
+          for N in $(seq 1 10); do
+            [ -s $frames/i18n-cycle-$N.txt ] || continue
+            w=$(grep '‹' $frames/i18n-cycle-$N.txt | grep -cv '›' || true)
+            chipwrap=$((chipwrap+w))
+          done
+          if [ -s $frames/i18n-final.txt ] && grep -qE '❯.*(界面语言|UI language|Язык интерфейса|Idioma de la interfaz)' $frames/i18n-final.txt; then pointer=1; else pointer=0; fi
+          if [ -s $frames/i18n-closed.txt ] && grep -q '❯' $frames/i18n-closed.txt; then closed=1; else closed=0; fi
+          echo "DETECTOR i18n_switch: native_seen=$native/4 raw_key_leaks=$leaks empty_captures=$empties chip_wrap_lines=$chipwrap pointer_row_final=$pointer closed_prompt=$closed"
+          [ "$native" -eq 4 ] && [ "$leaks" -eq 0 ] && [ "$empties" -eq 0 ] && [ "$chipwrap" -eq 0 ] && [ "$pointer" -eq 1 ] && [ "$closed" -eq 1 ]
+        timeout: 120
+        idempotent: true
+        retry: 2
+
+  # --- effects_persist (стр. 20): /effects → тумблер → рестарт → живо --------
+  # /effects = alias в settings-экран прямо на группу hub-effects (патч 46;
+  # оверлей-панель EFF retiring). Два ряда:
+  #   inputBorderBreath (EffectEntry): Enter пишет settings.yaml
+  #     appearance.effects.inputBorderBreath=true + animations=custom.
+  #   Minimum metric (MinimumMetricEntry): Enter пишет ~/.dsh-tui/effects.json
+  #     minimumMetric ctx→comp (путь effects.json из wording-а плана).
+  # Затем C-c kill + relaunch (self-heal как boot_launch) → /effects → оба
+  # ряда держат новые значения. MD5-детерминизм: строки effects/animations в
+  # settings.yaml дважды с интервалом 3с — идентичны (никаких фоновых писателей).
+  - name: effects_persist
+    steps:
+      - run: |-
+          nav_to() {
+            for i in $(seq 1 40); do
+              tmux capture-pane -p -t $sess > $work/nav-effects.txt
+              grep -qE "❯.*($1)" $work/nav-effects.txt && return 0
+              tmux send-keys -t $sess Down; sleep 0.3
+            done
+            return 1
+          }
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          tmux send-keys -t $sess /effects; sleep 0.5; tmux send-keys -t $sess Enter; sleep 2
+          nav_to 'inputBorderBreath' || { echo EFFECTS_ROW_NOT_FOUND; exit 1; }
+          tmux capture-pane -p -t $sess > $frames/effects-input-pre.txt
+          tmux send-keys -t $sess Enter; sleep 1.2
+          tmux capture-pane -p -t $sess > $frames/effects-input-post.txt
+          nav_to 'Minimum metric|Минимальная метрика|Métrica mínima|最小指标' || { echo MM_ROW_NOT_FOUND; exit 1; }
+          tmux capture-pane -p -t $sess > $frames/effects-mm-pre.txt
+          tmux send-keys -t $sess Enter; sleep 1.2
+          tmux capture-pane -p -t $sess > $frames/effects-mm-post.txt
+          tmux send-keys -t $sess Escape; sleep 0.25; tmux send-keys -t $sess Escape; sleep 1
+          { grep -E 'inputBorderBreath: *true' /root/.dsh/settings.yaml || echo INPUTBREATH_MISSING; } > $frames/effects-yaml-lines.txt
+          { grep -E 'animations: *custom' /root/.dsh/settings.yaml || echo ANIMATIONS_MISSING; } >> $frames/effects-yaml-lines.txt
+          { cat /root/.dsh-tui/effects.json 2>/dev/null || echo NO_EFFECTS_JSON; } > $frames/effects-json.txt
+          grep -E 'inputBorderBreath|animations' /root/.dsh/settings.yaml | sort | md5sum > $frames/effects-md5-a.txt
+          sleep 3
+          grep -E 'inputBorderBreath|animations' /root/.dsh/settings.yaml | sort | md5sum > $frames/effects-md5-b.txt
+          echo EFFECTS_TOGGLE_DONE
+        timeout: 240
+        idempotent: true
+        retry: 2
+      - run: |-
+          tmux send-keys -t $sess C-c 2>/dev/null || true
+          sleep 0.5
+          pkill -f '/usr/local/bin/dsh --profile' 2>/dev/null || true
+          sleep 1
+          tmux send-keys -t $sess reset Enter 2>/dev/null || true
+          sleep 1
+          tmux send-keys -t $sess "FAKE_LLM_KEY=fake-local-key DSH_TUI_DEBUG_MOUSE=1 DSH_TUI_PIN_TRACE=1 DSH_TUI_GEOMETRY_TRACE=$work/geo.jsonl dsh --profile $(cat /root/.dsh-live-target) 2>/root/dsh-boot-gap13.err" Enter
+          ready=0
+          for i in $(seq 1 60); do
+            tmux capture-pane -p -t $sess > $work/effects-relaunch.txt
+            if grep -qE '❯|for shortcuts' $work/effects-relaunch.txt; then ready=1; break; fi
+            sleep 1
+          done
+          [ "$ready" = 1 ] || { echo EFFECTS_RELAUNCH_NOT_READY; exit 2; }
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          tmux send-keys -t $sess /effects; sleep 0.5; tmux send-keys -t $sess Enter; sleep 2
+          nav_ok=0
+          for i in $(seq 1 40); do
+            tmux capture-pane -p -t $sess > $work/nav-effects2.txt
+            grep -qE '❯.*inputBorderBreath' $work/nav-effects2.txt && { nav_ok=1; break; }
+            tmux send-keys -t $sess Down; sleep 0.3
+          done
+          [ "$nav_ok" = 1 ] || { echo EFFECTS_ROW_AFTER_RESTART_NOT_FOUND; exit 1; }
+          tmux capture-pane -p -t $sess > $frames/effects-input-after.txt
+          for i in $(seq 1 40); do
+            tmux capture-pane -p -t $sess > $work/nav-effects3.txt
+            grep -qE '❯.*(Minimum metric|Минимальная метрика|Métrica mínima|最小指标)' $work/nav-effects3.txt && break
+            tmux send-keys -t $sess Down; sleep 0.3
+          done
+          tmux capture-pane -p -t $sess > $frames/effects-mm-after.txt
+          tmux send-keys -t $sess Escape; sleep 0.25; tmux send-keys -t $sess Escape; sleep 0.8
+          echo EFFECTS_RESTART_CAPTURED
+        timeout: 300
+        idempotent: true
+        retry: 2
+      - run: |-
+          if [ -s $frames/effects-input-pre.txt ] && grep -qE '\[  \] off' $frames/effects-input-pre.txt; then pre_off=1; else pre_off=0; fi
+          if [ -s $frames/effects-input-post.txt ] && grep -qE '\[✓\] on' $frames/effects-input-post.txt; then post_on=1; else post_on=0; fi
+          if [ -s $frames/effects-mm-pre.txt ] && grep -q 'ctx (⚡ context)' $frames/effects-mm-pre.txt; then mm_pre=1; else mm_pre=0; fi
+          if [ -s $frames/effects-mm-post.txt ] && grep -q 'comp (tokens left)' $frames/effects-mm-post.txt; then mm_post=1; else mm_post=0; fi
+          yaml_ok=$(grep -cv 'MISSING' $frames/effects-yaml-lines.txt || true)
+          if [ -s $frames/effects-json.txt ] && grep -q 'minimumMetric' $frames/effects-json.txt && grep -q 'comp' $frames/effects-json.txt; then json_ok=1; else json_ok=0; fi
+          if [ -s $frames/effects-md5-a.txt ] && [ -s $frames/effects-md5-b.txt ] && cmp -s $frames/effects-md5-a.txt $frames/effects-md5-b.txt; then md5_eq=1; else md5_eq=0; fi
+          if [ -s $frames/effects-input-after.txt ] && grep -qE '\[✓\] on' $frames/effects-input-after.txt; then after_on=1; else after_on=0; fi
+          if [ -s $frames/effects-mm-after.txt ] && grep -q 'comp (tokens left)' $frames/effects-mm-after.txt; then mm_after=1; else mm_after=0; fi
+          echo "DETECTOR effects_persist: chip_off_pre=$pre_off chip_on_post=$post_on mm_ctx=$mm_pre mm_comp=$mm_post yaml_lines=$yaml_ok/2 effects_json=$json_ok md5_stable=$md5_eq chip_on_after_restart=$after_on mm_comp_after_restart=$mm_after"
+          [ "$pre_off" -eq 1 ] && [ "$post_on" -eq 1 ] && [ "$mm_pre" -eq 1 ] && [ "$mm_post" -eq 1 ] && [ "$yaml_ok" -eq 2 ] && [ "$json_ok" -eq 1 ] && [ "$md5_eq" -eq 1 ] && [ "$after_on" -eq 1 ] && [ "$mm_after" -eq 1 ]
+        timeout: 120
+        idempotent: true
+        retry: 2
+
+  # --- plan_to_transcript_full (стр. 10): длинный план в теле транскрипта ----
+  # /plan on (НЕ голый /plan — автодополнение выбирает off, канон golden),
+  # затем SCENARIO:gap-plan → exit_plan_mode(34 шага). PI.05.4: план
+  # пушится в ленту pushLocal(full:true) — БЕЗ 240-симв. клипа; вопрос
+  # (Plan review + опции) монтируется ПОД лентой. Оракул: ≥30 строк
+  # GAP-PLAN-STEP в scrollback; хвост TAIL-34-MARKER (позиция >240) жив =
+  # клипа нет; первая строка плана ВЫШЕ строки опций (план в теле, не в
+  # панели); низ жив (frame bottom + опции видимы). Затем Enter (option 1),
+  # ожидание turn/end, /plan off — нормализация для следующих детекторов.
+  - name: plan_to_transcript_full
+    steps:
+      - run: |-
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          tmux send-keys -t $sess '/plan on'; sleep 0.5; tmux send-keys -t $sess Enter; sleep 2
+          tmux send-keys -t $sess "SCENARIO:gap-plan составь план кеширования" Enter
+          sleep 2
+          ok=0
+          for w in $(seq 1 45); do
+            tmux capture-pane -p -t $sess > $work/plan-poll.txt
+            if grep -q 'auto-accept edits' $work/plan-poll.txt; then ok=1; break; fi
+            sleep 2
+          done
+          [ "$ok" = 1 ] || { echo PLAN_PANEL_TIMEOUT; exit 1; }
+          tmux capture-pane -p -S -2000 -t $sess > $frames/plan-full.txt
+          tmux capture-pane -p -t $sess > $frames/plan-live.txt
+          echo PLAN_CAPTURED
+        timeout: 240
+        idempotent: true
+        retry: 2
+      - run: |-
+          tmux send-keys -t $sess Enter; sleep 1.5
+          base=$(tmux capture-pane -p -t $sess | grep -c '●' || true)
+          for w in $(seq 1 30); do
+            n=$(tmux capture-pane -p -t $sess | grep -c '●' || true)
+            [ "$n" -gt "$base" ] && break
+            sleep 2
+          done
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          tmux send-keys -t $sess '/plan off'; sleep 0.5; tmux send-keys -t $sess Enter; sleep 1
+          echo PLAN_ANSWERED
+        timeout: 180
+        idempotent: true
+        retry: 2
+      - run: |-
+          F=$frames/plan-full.txt
+          steps=$(grep -c 'GAP-PLAN-STEP' $F || true)
+          deep=$(grep -c 'TAIL-34-MARKER' $F || true)
+          qhdr=$(grep -c 'Plan review' $frames/plan-full.txt || true)
+          opts=$(grep -c 'No, keep planning' $F || true)
+          frame=$(grep -c '╰' $frames/plan-live.txt || true)
+          first_step=$(grep -n 'GAP-PLAN-STEP' $F | head -1 | cut -d: -f1)
+          opt_row=$(grep -n 'No, keep planning' $F | head -1 | cut -d: -f1)
+          if [ -n "$first_step" ] && [ -n "$opt_row" ] && [ "$first_step" -lt "$opt_row" ]; then order=1; else order=0; fi
+          echo "DETECTOR plan_to_transcript_full: plan_steps=$steps/34 deep_tail_unclipped=$deep question=$qhdr options=$opts bottom_frame=$frame plan_above_options=$order"
+          [ "$steps" -ge 30 ] && [ "$deep" -ge 1 ] && [ "$qhdr" -ge 1 ] && [ "$opts" -ge 1 ] && [ "$frame" -ge 1 ] && [ "$order" -eq 1 ]
+        timeout: 120
+        idempotent: true
+        retry: 2
+
+  # --- lazy_hub_mcp (стр. 7): активация lazy-MCP из /settings ----------------
+  # /settings → группа «MCP & Tools» (Enter) → строка gap-lazy-probe
+  # (‹ always-on ›) → Enter: cycleMode → lazy; lazy-config.json +
+  # cordis.patch.yml перегенерены (энтри mcp-lazy-gap-lazy-probe +
+  # @yilinxiao/dsh-mcp-lazy). Рестарт dsh — boot БЕЗ исключения (гейт
+  # загрузки перегенерённого cordis: Schema.literal-семейство ловится тут).
+  # Затем SCENARIO:gap-lazy-activate: tool_use mcp__gap-lazy-probe__activate —
+  # тул обязан быть в каталоге (иначе unknown-tool), активатор спавнит
+  # probe-заглушку → gap-lazy-spawn.log; turn доигрывается до GAP-LAZY-ACTIVE.
+  - name: lazy_hub_mcp
+    steps:
+      - run: |-
+          nav_to() {
+            for i in $(seq 1 40); do
+              tmux capture-pane -p -t $sess > $work/nav-lazy.txt
+              grep -qE "❯.*($1)" $work/nav-lazy.txt && return 0
+              tmux send-keys -t $sess Down; sleep 0.3
+            done
+            return 1
+          }
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          tmux send-keys -t $sess /settings; sleep 0.5; tmux send-keys -t $sess Enter; sleep 2
+          nav_to 'MCP & Tools|MCP и инструменты|MCP 与工具|MCP y herramientas' || { echo LAZY_GROUP_NOT_FOUND; exit 1; }
+          tmux send-keys -t $sess Enter; sleep 1.2
+          nav_to 'gap-lazy-probe' || { echo LAZY_SERVER_ROW_NOT_FOUND; exit 1; }
+          tmux capture-pane -p -t $sess > $frames/lazy-pre.txt
+          tmux send-keys -t $sess Enter; sleep 1.2
+          tmux capture-pane -p -t $sess > $frames/lazy-post.txt
+          tmux send-keys -t $sess Escape; sleep 0.25; tmux send-keys -t $sess Escape; sleep 0.8
+          { cat /root/.dsh/profiles/dsh-tui/cordis.patch.yml 2>/dev/null || echo NO_CORDIS; } > $frames/lazy-cordis.txt
+          { cat /root/.dsh/profiles/dsh-tui/lazy-config.json 2>/dev/null || echo NO_CFG; } > $frames/lazy-config-after.json
+          rm -f /root/dsh-gap13/gap-lazy-spawn.log
+          echo LAZY_TOGGLE_DONE
+        timeout: 240
+        idempotent: true
+        retry: 2
+      - run: |-
+          tmux send-keys -t $sess C-c 2>/dev/null || true
+          sleep 0.5
+          pkill -f '/usr/local/bin/dsh --profile' 2>/dev/null || true
+          sleep 1
+          tmux send-keys -t $sess reset Enter 2>/dev/null || true
+          sleep 1
+          tmux send-keys -t $sess "FAKE_LLM_KEY=fake-local-key DSH_TUI_DEBUG_MOUSE=1 DSH_TUI_PIN_TRACE=1 DSH_TUI_GEOMETRY_TRACE=$work/geo.jsonl dsh --profile $(cat /root/.dsh-live-target) 2>/root/dsh-boot-gap13.err" Enter
+          ready=0
+          for i in $(seq 1 60); do
+            tmux capture-pane -p -t $sess > $work/lazy-relaunch.txt
+            if grep -qE '❯|for shortcuts' $work/lazy-relaunch.txt; then ready=1; break; fi
+            sleep 1
+          done
+          [ "$ready" = 1 ] || { echo LAZY_BOOT_CRASHED; exit 1; }
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          base=$(tmux capture-pane -p -t $sess | grep -c '●' || true)
+          tmux send-keys -t $sess "SCENARIO:gap-lazy-activate активируй сервер" Enter
+          turn_ok=0
+          for w in $(seq 1 45); do
+            n=$(tmux capture-pane -p -t $sess | grep -c '●' || true)
+            [ "$n" -gt "$base" ] && { turn_ok=1; break; }
+            sleep 2
+          done
+          tmux capture-pane -p -S -2000 -t $sess > $frames/lazy-after.txt
+          if [ -s /root/dsh-gap13/gap-lazy-spawn.log ]; then cp /root/dsh-gap13/gap-lazy-spawn.log $frames/lazy-spawn.log; else echo NO_SPAWN_LOG > $frames/lazy-spawn.log; fi
+          echo "LAZY_TURN_DONE turn_ok=$turn_ok"
+        timeout: 420
+        idempotent: true
+        retry: 2
+      - run: |-
+          if [ -s $frames/lazy-pre.txt ] && grep -q '‹ always-on ›' $frames/lazy-pre.txt; then pre_mode=1; else pre_mode=0; fi
+          if [ -s $frames/lazy-post.txt ] && grep -q '‹ lazy ›' $frames/lazy-post.txt; then post_mode=1; else post_mode=0; fi
+          if [ -s $frames/lazy-cordis.txt ] && grep -q 'mcp-lazy-gap-lazy-probe' $frames/lazy-cordis.txt && grep -q 'yilinxiao/dsh-mcp-lazy' $frames/lazy-cordis.txt; then cordis=1; else cordis=0; fi
+          if [ -s $frames/lazy-config-after.json ] && grep -q '"mode": "lazy"' $frames/lazy-config-after.json; then cfg=1; else cfg=0; fi
+          if [ -s $frames/lazy-spawn.log ] && grep -q 'spawn' $frames/lazy-spawn.log; then spawn=1; else spawn=0; fi
+          if [ -s $frames/lazy-after.txt ] && grep -q 'GAP-LAZY-ACTIVE' $frames/lazy-after.txt; then active=1; else active=0; fi
+          echo "DETECTOR lazy_hub_mcp: mode_pre_always_on=$pre_mode mode_post_lazy=$post_mode cordis_regenerated=$cordis lazy_cfg=$cfg probe_spawned=$spawn turn_completed_text=$active"
+          [ "$pre_mode" -eq 1 ] && [ "$post_mode" -eq 1 ] && [ "$cordis" -eq 1 ] && [ "$cfg" -eq 1 ] && [ "$spawn" -eq 1 ] && [ "$active" -eq 1 ]
+        timeout: 120
+        idempotent: true
+        retry: 2
+
+  # --- resume_crash_recovery (стр. 5): крах → бут → /resume → история --------
+  # Ход с маркером (SCENARIO:short, юзер-строка 'resume-history-marker-alpha-
+  # 7788') → pkill dsh (краш mid-session) → relaunch → /resume: список сессий
+  # cwd не пуст (нет i18n-строки «no resumable sessions»), заголовок браузера,
+  # Enter по первому (свежайшему) ряду → «Session resumed» + маркер истории в
+  # ленте (восстановлено) + промпт жив. Санити: файл сессии на диске (>200б;
+  # 64К из плана —阈值 для длинных боевых сессий, тут свежая короткая).
+  - name: resume_crash_recovery
+    steps:
+      - run: |-
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          base=$(tmux capture-pane -p -t $sess | grep -c '●' || true)
+          tmux send-keys -t $sess "SCENARIO:short resume-history-marker-alpha-7788" Enter
+          ok=0
+          for w in $(seq 1 45); do
+            n=$(tmux capture-pane -p -t $sess | grep -c '●' || true)
+            [ "$n" -gt "$base" ] && { ok=1; break; }
+            sleep 2
+          done
+          [ "$ok" = 1 ] || { echo RESUME_HISTORY_TURN_TIMEOUT; exit 1; }
+          find /root/.dsh/sessions -name 'session.jsonl.zstd' -size +200c -printf '%s %p\n' 2>/dev/null | sort -rn | head -5 > $work/resume-session-list.txt || true
+          sessions=$(wc -l < $work/resume-session-list.txt || true)
+          echo "RESUME_HISTORY_TURN_DONE sessions_on_disk=$sessions"
+        timeout: 240
+        idempotent: true
+        retry: 2
+      - run: |-
+          pkill -f '/usr/local/bin/dsh --profile' 2>/dev/null || true
+          sleep 1.5
+          tmux send-keys -t $sess reset Enter 2>/dev/null || true
+          sleep 1
+          tmux send-keys -t $sess "FAKE_LLM_KEY=fake-local-key DSH_TUI_DEBUG_MOUSE=1 DSH_TUI_PIN_TRACE=1 DSH_TUI_GEOMETRY_TRACE=$work/geo.jsonl dsh --profile $(cat /root/.dsh-live-target) 2>/root/dsh-boot-gap13.err" Enter
+          ready=0
+          for i in $(seq 1 60); do
+            tmux capture-pane -p -t $sess > $work/resume-boot.txt
+            if grep -qE '❯|for shortcuts' $work/resume-boot.txt; then ready=1; break; fi
+            sleep 1
+          done
+          [ "$ready" = 1 ] || { echo RESUME_RELAUNCH_NOT_READY; exit 2; }
+          tmux send-keys -t $sess C-c; sleep 0.3; tmux send-keys -t $sess C-u; sleep 0.5
+          tmux send-keys -t $sess /resume; sleep 0.5; tmux send-keys -t $sess Enter; sleep 2.5
+          tmux capture-pane -p -t $sess > $frames/resume-browser.txt
+          tmux send-keys -t $sess Enter; sleep 3
+          tmux capture-pane -p -S -2000 -t $sess > $frames/resume-after.txt
+          echo RESUME_SELECTED
+        timeout: 300
+        idempotent: true
+        retry: 2
+      - run: |-
+          if [ -s $frames/resume-browser.txt ]; then
+            grep -q '❯' $frames/resume-browser.txt && rows=1 || rows=0
+            if grep -qE 'No resumable sessions|当前目录没有可恢复|В текущем каталоге нет|No hay sesiones' $frames/resume-browser.txt; then none_msg=1; else none_msg=0; fi
+            if grep -qE 'Resume session|恢复会话|Восстановление сеанса|Reanudar sesión' $frames/resume-browser.txt; then title=1; else title=0; fi
+          else rows=0; none_msg=1; title=0; fi
+          if [ -s $frames/resume-after.txt ] && grep -qE 'Session resumed|已恢复会话|Сеанс восстановлен|Sesión reanudada' $frames/resume-after.txt; then resumed=1; else resumed=0; fi
+          if [ -s $frames/resume-after.txt ] && grep -q 'resume-history-marker-alpha-7788' $frames/resume-after.txt; then history=1; else history=0; fi
+          if [ -s $frames/resume-after.txt ] && grep -q '❯' $frames/resume-after.txt; then prompt=1; else prompt=0; fi
+          sessions=$(wc -l < $work/resume-session-list.txt 2>/dev/null || echo 0)
+          echo "DETECTOR resume_crash_recovery: session_files=$sessions list_rows=$rows none_msg=$none_msg browser_title=$title resumed_msg=$resumed history_marker=$history prompt_alive=$prompt"
+          [ "$sessions" -ge 1 ] && [ "$rows" -eq 1 ] && [ "$none_msg" -eq 0 ] && [ "$title" -eq 1 ] && [ "$resumed" -eq 1 ] && [ "$history" -eq 1 ] && [ "$prompt" -eq 1 ]
+        timeout: 120
+        idempotent: true
+        retry: 2
+
+  # --- narrow_resize_39 (стр. 6): серия 120→60→39→80, cap высоты -------------
+  # Фазы с t0/t1 (epoch-ms, date +%s%3N) + pane_height/pane_width в tsv.
+  # В фазе 39 (< MIN_LAYOUT_COLS=40) latch держит DEGENERATE_SETTLE_MS=1500,
+  # потом принимает узкий layout; 80 (sane) — сброс latch. Оракул в det-narrow
+  # по geometry-трейсу (патч 61): в окне КАЖДОЙ фазы есть записи (рендеры
+  # живы) и max(scroll[].innerHeight) ≤ высоты панели — взрыв 81-118 строк
+  # = RED. Кадры: промпт-маркер жив в каждой фазе, финал 80 после ≥2.5с idle
+  # (latch сброшен) и восстановленный 47×43 жив. Дубли frame в scrollback —
+  # только репорт (E1-мусор — отдельный детектор v12).
+  - name: narrow_resize_39
+    steps:
+      - run: |-
+          tmux resize-window -t $sess -x 47 -y 43; sleep 2
+          for W in 120 60 39 80; do
+            t0=$(date +%s%3N)
+            tmux resize-window -t $sess -x $W -y 43
+            sleep 1.2
+            tmux capture-pane -p -t $sess > $frames/narrow-$W-a.txt
+            sleep 1.8
+            tmux capture-pane -p -S -2000 -t $sess > $frames/narrow-$W-b.txt
+            t1=$(date +%s%3N)
+            ph=$(tmux display-message -p -t $sess '#{pane_height}')
+            pw=$(tmux display-message -p -t $sess '#{pane_width}')
+            echo "$W $t0 $t1 $ph $pw" >> $work/narrow-phases.tsv
+          done
+          sleep 2.5
+          tmux capture-pane -p -S -2000 -t $sess > $frames/narrow-final-80.txt
+          tmux resize-window -t $sess -x 47 -y 43; sleep 1.5
+          tmux capture-pane -p -t $sess > $frames/narrow-restored-47.txt
+          echo NARROW_SERIES_DONE
+        timeout: 180
+        idempotent: true
+        retry: 2
+      - run: |-
+          cat > $work/det-narrow.py <<'PYEOF'
+          import glob
+          import json
+          import os
+          import sys
+          from datetime import datetime, timezone
+
+          FRAMES = '/root/dsh-gap13-frames'
+          WORK = '/root/dsh-gap13'
+          TRACE = os.path.join(WORK, 'geo.jsonl')
+
+
+          def parse_t(value):
+              """Поле 't' кадра (ISO / epoch-s / epoch-ms) → epoch-ms или None."""
+              if value is None:
+                  return None
+              if isinstance(value, (int, float)):
+                  seconds = float(value)
+                  return seconds if seconds > 1e12 else seconds * 1000.0
+              s = str(value).strip().replace('Z', '+00:00')
+              try:
+                  dt = datetime.fromisoformat(s)
+              except ValueError:
+                  return None
+              if dt.tzinfo is None:
+                  dt = dt.replace(tzinfo=timezone.utc)
+              return dt.timestamp() * 1000.0
+
+
+          phases = []
+          with open(os.path.join(WORK, 'narrow-phases.tsv'), encoding='utf-8') as fh:
+              for line in fh:
+                  parts = line.split()
+                  if len(parts) != 5:
+                      continue
+                  w, t0, t1, ph, pw = (int(p) for p in parts)
+                  phases.append((w, t0, t1, ph, pw))
+
+          records = []
+          for path in (TRACE, TRACE + '.1'):
+              if not os.path.exists(path):
+                  continue
+              with open(path, encoding='utf-8', errors='replace') as fh:
+                  for line in fh:
+                      line = line.strip()
+                      if not line:
+                          continue
+                      try:
+                          rec = json.loads(line)
+                      except ValueError:
+                          continue
+                      t = parse_t(rec.get('t'))
+                      if t is None:
+                          continue
+                      records.append((t, rec))
+
+          problems = []
+          for w, t0, t1, ph, pw in phases:
+              if w != pw:
+                  problems.append('phase w={}: pane_width {} != requested (tmux resize не применился)'.format(w, pw))
+              lo, hi = t0 - 400, t1 + 400
+              inner, n_rec, n_resize = [], 0, 0
+              for t, rec in records:
+                  if lo <= t <= hi:
+                      n_rec += 1
+                      if rec.get('cause') == 'resize':
+                          n_resize += 1
+                      for entry in rec.get('scroll') or []:
+                          if isinstance(entry.get('innerHeight'), (int, float)):
+                              inner.append(int(entry['innerHeight']))
+              mx = max(inner) if inner else 0
+              print('phase w={} pane_h={} records={} resize_cause={} max_innerHeight={}'.format(
+                  w, ph, n_rec, n_resize, mx))
+              if n_rec == 0:
+                  problems.append('phase w={}: нет записей трейса в окне (рендер не случился / трейс потерян)'.format(w))
+              if mx > ph:
+                  problems.append('phase w={}: innerHeight {} > pane height {} (viewport-взрыв)'.format(w, mx, ph))
+
+          for cap in sorted(glob.glob(os.path.join(FRAMES, 'narrow-*-b.txt'))) + [
+                  os.path.join(FRAMES, 'narrow-final-80.txt'),
+                  os.path.join(FRAMES, 'narrow-restored-47.txt')]:
+              if not os.path.exists(cap):
+                  problems.append('нет кадра ' + os.path.basename(cap))
+                  continue
+              txt = open(cap, encoding='utf-8', errors='replace').read()
+              base = os.path.basename(cap)
+              if '❯' not in txt and 'for shortcuts' not in txt:
+                  problems.append(base + ': промпт-маркер отсутствует (UI мёртв на этой ширине)')
+              frames_bottom = txt.count('╰─')
+              print('{}: bottom_frames_in_scrollback={}'.format(base, frames_bottom))
+
+          if not phases:
+              problems.append('narrow-phases.tsv пуст (инфра: серия не записана)')
+
+          print('DETECTOR narrow_resize_39: phases={} records_total={} problems={}'.format(
+              len(phases), len(records), len(problems)))
+          for p in problems:
+              print('PROBLEM ' + p)
+          sys.exit(1 if problems else 0)
+          PYEOF
+          n=$(wc -l < $work/narrow-phases.tsv 2>/dev/null || echo 0)
+          [ "$n" -eq 4 ] && grep -q '^39 ' $work/narrow-phases.tsv || { echo "NARROW_PHASES_INCOMPLETE lines=$n"; exit 2; }
+          python3 $work/det-narrow.py
+        timeout: 120
+        idempotent: true
+        retry: 2
+
+# --- Teardown: вернуть VM в предсьютовое состояние ---------------------------
+# dsh-процесс и tmux-сессия гасятся; cordis.patch.yml восстанавливается из
+# бэкапа setup-а (либо удаляется, если до сьюта его не было), lazy-config.json
+# убирается. Мутации settings.yaml (lang, appearance.effects) НЕ откатываются
+# вручную: parity-шаг любого следующего прогона переписывает dsh-tui секцию
+# целиком. Сценарии gap-*.json в /root/dsh-fake-llm/scenarios/ остаются —
+# аддитивны, следующий deploy перетирает каталог.
+teardown:
+  - id: cleanup_session
+    run: 'tmux kill-session -t $sess 2>/dev/null; true'
+    timeout: 180
+    ignore_error: true
+    idempotent: true
+  - id: restore_cordis
+    run: |-
+      if [ -f $work/cordis.patch.yml.bak ]; then
+        cp $work/cordis.patch.yml.bak /root/.dsh/profiles/dsh-tui/cordis.patch.yml
+        echo CORDIS_RESTORED_FROM_BACKUP
+      elif [ -f $work/cordis.patch.yml.bak.absent ]; then
+        rm -f /root/.dsh/profiles/dsh-tui/cordis.patch.yml
+        echo CORDIS_REMOVED_PREABSENT
+      else
+        echo CORDIS_UNTOUCHED_NO_SETUP_STATE
+      fi
+      rm -f /root/.dsh/profiles/dsh-tui/lazy-config.json
+      echo LAZY_CFG_REMOVED
+    timeout: 180
+    ignore_error: true
+    idempotent: true

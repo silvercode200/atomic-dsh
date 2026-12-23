@@ -1,0 +1,155 @@
+# Goal:      dsh-overrides 89 — панель «Plan review» показывает план целиком:
+#            PgUp/PgDn листают тело плана, Ctrl+O разворачивает план на весь
+#            экран (вопрос/варианты/подсказка скрываются), под телом появляется
+#            честная подсказка о прокрутке только когда план не помещается,
+#            строки решений больше не прыгают по вертикали при смене фокуса.
+#            Бюджет высот учитывает футер чата (working-slot 2 + status 1) и
+#            строку подсказки, чтобы панель не вылезала за кадр.
+# Family:    PI.05
+# Status:    live
+# Files:     lib/types/components/questions/PlanReviewPanel.js, lib/types/i18n.js
+# Marker:    DSH-PLAN-REVIEW-FULL-PLAN
+# Evidence:  plan-review панель: detailMax-тело без индикатора прокрутки и без
+#            клавиш; стрелки заняты списком решений, пользователь не знает,
+#            что план длиннее видимой зоны.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+
+--- a/lib/types/components/questions/PlanReviewPanel.js
++++ b/lib/types/components/questions/PlanReviewPanel.js
+@@ -15,6 +15,8 @@
+  * - Esc / Ctrl+C: the store rejects with ASK_CANCELLED, which plan-mode
+  *   reads as "the user dismissed the review to speak instead".
+  */
++// DSH-PLAN-REVIEW-FULL-PLAN — PgUp/PgDn scroll the plan, Ctrl+O full-view
++// (dsh-overrides 89).
+ import React from 'react';
+ import { t } from '../../i18n.js';
+ import { Box, Text, useInput, ScrollBox, useTerminalSize } from '../../ui.js';
+@@ -23,6 +25,7 @@
+ import { Markdown } from '../Markdown.js';
+ import { POINTER } from '../../cc/figures.js';
+ import { isPlainReturnInput } from '../../utils/modifiers.js';
++import { stringWidth } from '../../ink/stringWidth.js';
+ const PENCIL = '✎';
+ export function PlanReviewPanel({ question, onAnswer, onCancel, }) {
+     const options = question.options ?? [];
+@@ -34,22 +37,61 @@
+     const [feedback, setFeedback] = React.useState('');
+     const [cursor, setCursor] = React.useState(0);
+     const [error, setError] = React.useState(null);
+-    const { rows: terminalRows } = useTerminalSize();
++    /** Ctrl+O: hide the question/decision rows and give the plan the whole
++     *  viewport. Scrolling (PgUp/PgDn) still works in both modes. */
++    const [expanded, setExpanded] = React.useState(false);
++    const { rows: terminalRows, columns } = useTerminalSize();
+     // Chat chrome (status line) + panel scaffolding (divider, question,
+     // spacings, hint) consume twelve rows before the plan body — same
+     // constant as AskUserQuestionPanel. Option/feedback/error rows are
+     // charged on top so a long markdown detail cannot push them off-screen.
+     // A definite `height` (not just maxHeight) is required: otherwise the
+     // ScrollBox grows with the markdown and scrollBy is a no-op.
+-    const optionRows = options.reduce((sum, option) => sum + (option.description === undefined ? 1 : 2), 0) + 1 /* extra gap on the focused option */ + 1; /* feedback row */
+-    const reservedRows = 12 + optionRows + (error === null ? 0 : 2);
++    // All option rows carry marginTop 0 (see the render below), so the old
++    // "extra gap on the focused option" row no longer exists.
++    const optionRows = options.reduce((sum, option) => sum + (option.description === undefined ? 1 : 2), 0) + 1; /* feedback row */
++    const baseReservedRows = 12 + optionRows + (error === null ? 0 : 2);
+     // Floor at zero, not four: on a short terminal the decision rows fill the
+     // budget and no plan-body rows remain. Forcing four here would re-inflate
+     // the panel past the viewport and push the controls off-screen again — the
+     // exact regression this panel exists to prevent. When nothing remains, the
+     // body viewport is omitted entirely (a zero-height ScrollBox is neither
+     // readable nor a useful wheel target).
++    const baseDetailMax = Math.max(0, terminalRows - baseReservedRows);
++    // Coarse "does the plan fit" estimate for the scroll hint. Markdown
++    // re-wraps at render time; counting wrapped display lines per source line
++    // at the body width is honest enough for the long-plan case.
++    const bodyWidth = Math.max(1, columns - 4);
++    const detailLines = question.detail === undefined
++        ? 0
++        : question.detail.split('\n').reduce((sum, line) => sum + Math.max(1, Math.ceil(stringWidth(line) / bodyWidth)), 0);
++    // The scroll hint occupies its own marginTop (1 in the compact view, 0 when
++    // expanded) plus one text row. Charge both rows against the body budget,
++    // but only when at least one body row remains afterwards — otherwise the
++    // hint would starve the plan itself (detailMax 0 = the user sees only a
++    // "scroll" prompt and none of the plan); drop it and keep the body.
++    const canShowHint = baseDetailMax >= 3;
++    const hintRows = 1 + (expanded ? 0 : 1);
++    const scrollHintRows = canShowHint && detailLines > baseDetailMax - hintRows ? hintRows : 0;
++    const reservedRows = baseReservedRows + scrollHintRows;
+     const detailMax = Math.max(0, terminalRows - reservedRows);
++    // Full-plan mode still shares the frame with the chat footer. Chrome above
++    // and below the body is seven rows: the panel scaffolding (outer marginTop,
++    // Divider, inner marginTop, one-line collapse hint = 4) plus the chat
++    // footer that always mounts underneath (working slot 2 + status line 1 =
++    // 3). The body takes whatever is left, floored at zero: on a terminal of
++    // seven rows or fewer the panel physically cannot fit, the body is empty,
++    // and Ctrl+O has nothing to show beyond the collapse hint.
++    const expandedHeight = Math.max(0, terminalRows - 7);
++    const bodyHeight = expanded ? expandedHeight : detailMax;
++    const planOverflows = detailLines > bodyHeight;
++    // The scroll hint must never render without its reserved row; when the
++    // budget cannot spare one (canShowHint false), suppress the hint entirely.
++    const scrollHint = expanded
++        ? t('plan-review-collapse-hint')
++        : canShowHint && planOverflows
++            ? t('plan-review-scroll-hint')
++            : null;
+     const detailScrollRef = React.useRef(null);
+     const inputFocused = focusIndex === options.length;
+     // Park the native terminal cursor on the feedback caret so IME preedit
+@@ -118,6 +160,25 @@
+             onCancel();
+             return;
+         }
++        // PgUp/PgDn page the plan body in both modes (arrows stay on the
++        // decision rows / feedback caret); Ctrl+O toggles the full-plan view.
++        // Taken before the arrow handlers so typing feedback cannot eat them.
++        if (key.pageUp || key.pageDown) {
++            const step = Math.max(1, bodyHeight - 2);
++            detailScrollRef.current?.scrollBy(key.pageUp ? -step : step);
++            event.stopImmediatePropagation();
++            return;
++        }
++        if (key.ctrl && input === 'o') {
++            setExpanded(value => !value);
++            event.stopImmediatePropagation();
++            return;
++        }
++        // While the plan owns the viewport the decision rows are hidden — do
++        // not let Enter/typing act on widgets the user cannot see.
++        if (expanded) {
++            return;
++        }
+         if (inputFocused) {
+             if (key.upArrow) {
+                 moveFocus(-1);
+@@ -205,11 +266,11 @@
+         setFocusIndex(options.length);
+         setError(null);
+     };
+-    return (_jsxs(Box, { flexDirection: "column", marginTop: 1, paddingLeft: 2, paddingRight: 2, width: "100%", children: [_jsx(Divider, { color: "permission", title: ` ${question.header ?? t('plan-review-fallback-header')} ` }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [_jsx(Text, { bold: true, wrap: "wrap", children: question.question }), question.detail !== undefined && detailMax > 0 && (_jsx(Box, { flexDirection: "column", marginTop: 1, height: detailMax, flexShrink: 0, children: _jsx(ScrollBox, { ref: detailScrollRef, flexDirection: "column", flexGrow: 1, height: detailMax, children: _jsx(Markdown, { children: question.detail }) }) }))] }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [options.map((option, index) => {
++    return (_jsxs(Box, { flexDirection: "column", marginTop: 1, paddingLeft: 2, paddingRight: 2, width: "100%", children: [_jsx(Divider, { color: "permission", title: ` ${question.header ?? t('plan-review-fallback-header')} ` }), _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [!expanded && _jsx(Text, { bold: true, wrap: "wrap", children: question.question }), question.detail !== undefined && bodyHeight > 0 && (_jsx(Box, { flexDirection: "column", marginTop: expanded ? 0 : 1, height: bodyHeight, flexShrink: 0, children: _jsx(ScrollBox, { ref: detailScrollRef, flexDirection: "column", flexGrow: 1, height: bodyHeight, children: _jsx(Markdown, { children: question.detail }) }) })), scrollHint !== null && (_jsx(Box, { marginTop: expanded ? 0 : 1, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: scrollHint }) }))] }), !expanded && _jsxs(Box, { flexDirection: "column", marginTop: 1, children: [options.map((option, index) => {
+                         const focused = index === focusIndex;
+                         const isApprove = option.label === approveLabel;
+-                        return (_jsxs(Box, { flexDirection: "row", marginTop: focused ? 1 : 0, onClick: () => clickOption(index), onMouseEnter: () => setHoverIndex(index), onMouseLeave: () => setHoverIndex(current => (current === index ? -1 : current)), backgroundColor: hoverIndex === index && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: focused, children: focused ? POINTER : ' ' }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1, children: [_jsxs(Text, { bold: focused, color: focused || isApprove ? 'claude' : undefined, wrap: "wrap", children: [index + 1, ". ", option.label] }), option.description !== undefined && (_jsx(Text, { dimColor: true, wrap: "wrap", children: option.description }))] })] }, option.label));
+-                    }), _jsxs(Box, { flexDirection: "row", marginTop: inputFocused ? 1 : 0, onClick: focusFeedbackRow, onMouseEnter: () => setHoverIndex(options.length), onMouseLeave: () => setHoverIndex(current => (current === options.length ? -1 : current)), backgroundColor: hoverIndex === options.length && !inputFocused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : undefined, bold: inputFocused, children: inputFocused ? POINTER : ' ' }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : 'suggestion', children: PENCIL }) }), _jsx(Box, { flexDirection: "row", marginLeft: 1, children: feedback === '' && !inputFocused ? (_jsx(Text, { ref: caretRef, dimColor: true, children: t('plan-review-feedback-placeholder') })) : (_jsxs(_Fragment, { children: [_jsx(Text, { wrap: "wrap", children: feedback.slice(0, cursor) }), inputFocused
++                        return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(index), onMouseEnter: () => setHoverIndex(index), onMouseLeave: () => setHoverIndex(current => (current === index ? -1 : current)), backgroundColor: hoverIndex === index && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: focused, children: focused ? POINTER : ' ' }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1, children: [_jsxs(Text, { bold: focused, color: focused || isApprove ? 'claude' : undefined, wrap: "wrap", children: [index + 1, ". ", option.label] }), option.description !== undefined && (_jsx(Text, { dimColor: true, wrap: "wrap", children: option.description }))] })] }, option.label));
++                    }), _jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: focusFeedbackRow, onMouseEnter: () => setHoverIndex(options.length), onMouseLeave: () => setHoverIndex(current => (current === options.length ? -1 : current)), backgroundColor: hoverIndex === options.length && !inputFocused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : undefined, bold: inputFocused, children: inputFocused ? POINTER : ' ' }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : 'suggestion', children: PENCIL }) }), _jsx(Box, { flexDirection: "row", marginLeft: 1, children: feedback === '' && !inputFocused ? (_jsx(Text, { ref: caretRef, dimColor: true, children: t('plan-review-feedback-placeholder') })) : (_jsxs(_Fragment, { children: [_jsx(Text, { wrap: "wrap", children: feedback.slice(0, cursor) }), inputFocused
+                                             ? _jsx(Text, { ref: caretRef, inverse: true, children: cursorChar })
+-                                            : _jsx(Text, { ref: caretRef, color: "suggestion", children: "\u258F" }), _jsx(Text, { wrap: "wrap", children: feedback.slice(inputFocused ? cursor + 1 : cursor) })] })) })] })] }), error !== null && (_jsx(Box, { marginTop: 1, children: _jsx(Text, { color: "error", children: error }) })), _jsx(Box, { marginTop: 1, children: _jsx(Text, { dimColor: true, children: t('plan-review-hint') }) })] }));
++                                            : _jsx(Text, { ref: caretRef, color: "suggestion", children: "\u258F" }), _jsx(Text, { wrap: "wrap", children: feedback.slice(inputFocused ? cursor + 1 : cursor) })] })) })] })] }), !expanded && error !== null && (_jsx(Box, { marginTop: 1, children: _jsx(Text, { color: "error", children: error }) })), !expanded && _jsx(Box, { marginTop: 1, children: _jsx(Text, { dimColor: true, children: t('plan-review-hint') }) })] }));
+ }
+--- a/lib/types/i18n.js
++++ b/lib/types/i18n.js
+@@ -963,6 +963,8 @@
+     'plan-review-feedback-placeholder': { zh: '输入反馈，告诉模型要改什么…', en: 'Tell the model what to change…' },
+     'plan-review-approve-needs-empty': { zh: '请先清空反馈再批准（或在输入行回车提交反馈）', en: 'Clear the feedback to approve (or press Enter on the input row to send it)' },
+     'plan-review-hint': { zh: '↑/↓ 选择 · 1/2 快选 · 打字输入反馈 · Enter 提交 · Esc 打断评审', en: '↑/↓ select · 1/2 quick-pick · type feedback · Enter submit · Esc dismiss' },
++    'plan-review-scroll-hint': { zh: '翻页/上下滚动计划 · Ctrl+O 全屏', en: 'PageUp/PageDown to scroll the plan · Ctrl+O for full view' },
++    'plan-review-collapse-hint': { zh: 'Ctrl+O 返回选项', en: 'Ctrl+O to go back to the options' },
+     // ── providerWizard.ts ────────────────────────────────────────────────
+     'provider-unavailable': { zh: '/provider 需要经 dsh profile 启动（settings / credentials / llm-pi-ai 服务未挂载）', en: '/provider requires starting through a dsh profile (settings / credentials / llm-pi-ai services not mounted)' },
+     'provider-q-mode': { zh: '要添加哪种模型提供方？', en: 'Which kind of model provider do you want to add?' },

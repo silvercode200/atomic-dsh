@@ -1,0 +1,35 @@
+# Goal:      ограничение ширины чтения для AssistantTextMessage (audit F3,
+#            canon §3 MEASURE [open]). Без maxWidth width:"100%" тянет абзац
+#            на всю ширину терминала — на 120+ cols «most obvious amateurish
+#            trait» (audit F3, CONFIRMED live). Кап 100 cols: достаточно для
+#            80-col code blocks с отступом, не режет узкие терминалы
+#            (width:"100%" сохранён → fill на узком, capped на широком).
+#            Чистый изолированный фикс одного компонента.
+# Family:    CH.06
+# Status:    live
+# Files:     lib/types/components/messages/AssistantTextMessage.js
+# Evidence:  reports/visual-audit-20261019/AUDIT.md F3;
+#            docs/canon/VISUAL-CANON.md §3 MEASURE [open] —
+#            «Инвариант: на широком терминале абзац не должен занимать
+#            >оптимальной ширины чтения. [open] — max-width не реализован.»
+# Upstream:  not-applicable
+# Added:     2026-10-19 (TG-DSH-FIX-HIGH-20261019 node F3)
+
+--- a/lib/types/components/messages/AssistantTextMessage.js
++++ b/lib/types/components/messages/AssistantTextMessage.js
+@@ -9,8 +9,14 @@
+  * mouse's job there is text selection (user feedback — row hover tints and
+  * fold toggling were noise, not affordance).
+  */
++// DSH-P78-MAX-READING-WIDTH: cap reading width (canon §3 MEASURE [open]).
++// Without maxWidth, width:"100%" stretches paragraphs across the full
++// terminal — on 120+ cols this is the most obvious amateurish trait
++// (audit F3). 100 cols leaves headroom for 80-col code blocks with indent;
++// width:"100%" is kept (fills on narrow, capped on wide).
++const DSH_MAX_READING_WIDTH = 100;
+ export function AssistantTextMessage({ text, addMargin, isSelected = false, isExpanded = false, }) {
+-    return (_jsx(Box, { alignItems: "flex-start", flexDirection: "row", justifyContent: "space-between", marginTop: addMargin ? 1 : 0, width: "100%", backgroundColor: isSelected
++    return (_jsx(Box, { alignItems: "flex-start", flexDirection: "row", justifyContent: "space-between", marginTop: addMargin ? 1 : 0, width: "100%", maxWidth: DSH_MAX_READING_WIDTH, backgroundColor: isSelected
+             ? 'messageActionsBackground'
+             : isExpanded
+                 ? 'userMessageBackgroundHover'

@@ -1,0 +1,323 @@
+# Goal: DSH-BOTTOM-LAYOUT-STACK (нижний стек чата, зазоры, строка осн. агента compact/expanded, hotkey alt+p/alt+з).
+# Family: CH.08
+# Status: live
+# Files:     lib/types/components/Chat/bottomLayout.js,
+#            lib/types/components/Chat/MainAgentRow.js,
+#            lib/types/screens/Chat.js,
+#            lib/types/utils/keymap.js,
+#            lib/types/dsh-adapter/plugin.js
+# Marker:    DSH-BOTTOM-LAYOUT-STACK
+# Evidence:  node --test tests/bottom-layout.test.mjs tests/hub-subagent-agentrow.test.mjs tests/shortcut-meta-parity.test.mjs
+# Upstream:  not-applicable
+# Added:     2026-11-03
+
+--- /dev/null
++++ b/lib/types/components/Chat/bottomLayout.js
+@@ -0,0 +1,132 @@
++// dsh-overrides CH.08 — DSH-BOTTOM-LAYOUT-STACK: pure helpers for the bottom
++// of the Chat column. No React, no channel — unit-testable without a terminal.
++//
++// The bottom stack renders top→bottom as:
++//
++//   transcript → subagent list → input → main-agent row → status line
++//
++// Two decisions live here so they can be pinned by unit tests:
++//
++//   1. the ADAPTIVE GAP: a single blank row is inserted above and below the
++//      input frame only when the pane is comfortably large — by rows AND by
++//      columns (both thresholds must pass). Phones and small panes get zero.
++//   2. the MAIN-AGENT ROW height: `compact` is always exactly one row (no
++//      reflow when the text changes); `expanded` shows every plan step, so it
++//      is `stepCount` rows. The default is compact.
++
++/** Default responsiveness thresholds (rows, columns). */
++export const DEFAULT_GAP_THRESHOLDS = Object.freeze({ rows: 24, columns: 60 });
++
++/** The two main-agent row modes, in toggle order. */
++export const AGENT_ROW_MODES = Object.freeze(['compact', 'expanded']);
++
++/** The main-agent row mode used when no preference has been stored. */
++export const DEFAULT_AGENT_ROW_MODE = 'compact';
++
++/**
++ * Whether the pane is large enough for the adaptive blank rows.
++ *
++ * Both dimensions must clear their threshold: a tall-but-narrow (mobile
++ * portrait) or wide-but-short pane keeps the gaps off, matching the user's
++ * "desktop/tablet only" rule.
++ *
++ * @param {{rows?: number, columns?: number}} size - Pane size in cells.
++ * @param {{rows: number, columns: number}} [thresholds] - Override thresholds.
++ * @returns {boolean} True when both thresholds are met.
++ */
++export function showAdaptiveGap(size, thresholds = DEFAULT_GAP_THRESHOLDS) {
++    const rows = Number(size?.rows) || 0;
++    const columns = Number(size?.columns) || 0;
++    return rows >= thresholds.rows && columns >= thresholds.columns;
++}
++
++/**
++ * The number of blank rows to render for one adaptive gap.
++ *
++ * @param {{rows?: number, columns?: number}} size - Pane size in cells.
++ * @param {{rows: number, columns: number}} [thresholds] - Override thresholds.
++ * @returns {0|1} One row on large panes, zero on phones/small panes.
++ */
++export function adaptiveGapRows(size, thresholds = DEFAULT_GAP_THRESHOLDS) {
++    return showAdaptiveGap(size, thresholds) ? 1 : 0;
++}
++
++/**
++ * Height of the main-agent row in rows.
++ *
++ * `compact` is pinned to exactly one row regardless of the wrapped text or
++ * the number of plan steps. `expanded` grows to the step count (never below a
++ * single row — an empty plan still occupies the header row).
++ *
++ * @param {'compact'|'expanded'|string} mode - Row mode.
++ * @param {number} [stepCount] - Number of plan steps shown in expanded mode.
++ * @returns {number} Row count, always >= 1.
++ */
++export function agentRowHeight(mode, stepCount = 0) {
++    if (mode === 'expanded')
++        return Math.max(Number(stepCount) || 0, 1);
++    return 1;
++}
++
++/**
++ * Normalize an arbitrary stored value into a valid row mode.
++ *
++ * @param {unknown} value - Stored preference.
++ * @returns {'compact'|'expanded'} The default when the value is unknown.
++ */
++export function normalizeAgentRowMode(value) {
++    return value === 'expanded' ? 'expanded' : DEFAULT_AGENT_ROW_MODE;
++}
++
++/**
++ * Toggle the row mode: compact ↔ expanded.
++ *
++ * @param {'compact'|'expanded'|string} mode - Current mode.
++ * @returns {'compact'|'expanded'} The other mode.
++ */
++export function nextAgentRowMode(mode) {
++    return normalizeAgentRowMode(mode) === 'compact' ? 'expanded' : 'compact';
++}
++
++/**
++ * The compact one-line label for the main-agent row.
++ *
++ * A compact row never wraps: the plan is summarized as `step k/n` (1-based)
++ * plus the current step text, and the caller truncates by budget. With no
++ * steps the row shows the idle label.
++ *
++ * @param {{steps?: string[], currentIndex?: number, label?: string}} plan -
++ *   Plan description (a list of step strings and the active step).
++ * @param {string} [idleLabel] - Text used when there is no active plan.
++ * @returns {string} The one-line compact text.
++ */
++export function compactAgentRowText(plan, idleLabel = '') {
++    const steps = Array.isArray(plan?.steps) ? plan.steps : [];
++    if (steps.length === 0)
++        return idleLabel;
++    const rawIndex = Number(plan?.currentIndex);
++    const index = Number.isFinite(rawIndex)
++        ? Math.min(Math.max(Math.trunc(rawIndex), 0), steps.length - 1)
++        : 0;
++    return `step ${index + 1}/${steps.length} · ${steps[index] ?? ''}`;
++}
++
++/**
++ * Truncate a single line to a cell budget, whole-or-drop.
++ *
++ * Longer strings are cut and suffixed with a single `…` so the rendered width
++ * never exceeds `budget`. The ellipsis counts against the budget.
++ *
++ * @param {string} text - Source text (assumed single line).
++ * @param {number} budget - Maximum rendered width in cells (>= 1).
++ * @returns {string} A string no longer than `budget`.
++ */
++export function truncateToBudget(text, budget) {
++    const limit = Math.max(Math.trunc(Number(budget)) || 0, 1);
++    const source = String(text ?? '');
++    if (source.length <= limit)
++        return source;
++    if (limit === 1)
++        return '…';
++    return `${source.slice(0, limit - 1)}…`;
++}
+--- /dev/null
++++ b/lib/types/components/Chat/MainAgentRow.js
+@@ -0,0 +1,48 @@
++// dsh-overrides CH.08.2 — DSH-BOTTOM-LAYOUT-STACK: the main-agent row that
++// sits UNDER the input frame (the user's "personal block"). It narrates the
++// main agent's plan:
++//
++//   compact  — exactly ONE row, never wraps: `step k/n` (step text via withStepText) clipped to
++//              the width budget. The height does NOT change when the text or
++//              the plan changes, so the layout cannot jump.
++//   expanded — one row per plan step (variable height, by design).
++//
++// Default is compact. The mode is owned by `statusBar.agentRowMode` and toggled
++// by the hotkey (alt+p) or the /settings hub. Pure helpers live in
++// bottomLayout.js so the arithmetic is unit-tested without a terminal.
++import { jsx as _jsx, jsxs as _jsxs } from "react/jsx-runtime";
++import { Box, Text } from '../../ui.js';
++import { agentRowHeight, compactAgentRowText, truncateToBudget } from './bottomLayout.js';
++
++// The row is a single visual line; the glyph marks the main agent.
++const AGENT_GLYPH = '❯';
++
++/**
++ * @param {{plan?: {steps?: string[], currentIndex?: number, label?: string},
++ *   mode?: 'compact'|'expanded', width?: number, idleLabel?: string}} props -
++ *   `width` is the available cell width (already minus padding).
++ * @returns {React.ReactElement} The row box.
++ */
++export function MainAgentRow({ plan, mode = 'compact', width = 80, idleLabel = '' }) {
++    const steps = Array.isArray(plan?.steps) ? plan.steps : [];
++    if (steps.length === 0)
++        return null;
++    const height = agentRowHeight(mode, steps.length);
++    const budget = Math.max(1, (Number(width) || 0) - 2 /* glyph + space */);
++    if (height === 1) {
++        // Compact: one clipped line; height is pinned to 1 regardless of text.
++        const text = truncateToBudget(compactAgentRowText(plan, idleLabel), budget);
++        return (_jsx(Box, { flexDirection: "row", height: 1, flexShrink: 0, width: "100%", children: [
++                _jsx(Text, { color: "claude", wrap: "truncate", children: AGENT_GLYPH }, 'glyph'),
++                _jsx(Text, { children: " " }, 'gap'),
++                _jsx(Text, { dimColor: true, wrap: "truncate", children: text }, 'text'),
++            ] }));
++    }
++    // Expanded: the active step is accented, the rest dim. Variable height.
++    const active = Math.min(Math.max(Math.trunc(Number(plan?.currentIndex) || 0), 0), steps.length - 1);
++    return (_jsx(Box, { flexDirection: "column", flexShrink: 0, width: "100%", children: steps.map((step, index) => (_jsxs(Box, { flexDirection: "row", height: 1, children: [
++            _jsx(Text, { color: "claude", wrap: "truncate", children: index === active ? AGENT_GLYPH : ' ' }, 'glyph'),
++            _jsx(Text, { children: " " }, 'gap'),
++            _jsx(Text, { color: index === active ? 'claude' : undefined, dimColor: index !== active, wrap: "truncate", children: truncateToBudget(step, budget) }, 'step'),
++        ] }, `step-${index}`))) }));
++}
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -48,8 +48,11 @@
+ import { PromptInput } from '../components/PromptInput.js';
+ import { PromptEditorLayer } from '../components/PromptEditor.js';
+ import { GoalTodoPanel } from '../components/GoalTodoPanel.js';
++import { MainAgentRow } from '../components/Chat/MainAgentRow.js';
+ // dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: pure view-cycle transitions.
+-import { currentViewMode, nextViewMode, viewModeFlags } from '../components/Chat/subagentViewMode.js';
++import { currentViewMode, nextViewMode, viewModeFlags, viewModeFromSettings } from '../components/Chat/subagentViewMode.js';
++// dsh-overrides CH.08 — DSH-BOTTOM-LAYOUT-STACK: adaptive gap + main-agent row.
++import { adaptiveGapRows, agentRowHeight, compactAgentRowText, nextAgentRowMode, normalizeAgentRowMode, truncateToBudget as truncateAgentRow } from '../components/Chat/bottomLayout.js';
+ import { AutoRecapRow } from '../components/AutoRecapRow.js';
+ import { BalanceReportRow } from '../components/BalanceReportRow.js';
+ import { LoadedContextPanel } from '../components/LoadedContextPanel.js';
+@@ -543,6 +546,14 @@
+         if (flags.subagentRows !== undefined && rows !== flags.subagentRows)
+             channel.setStatusBar?.({ subagentRows: flags.subagentRows });
+     };
++    // dsh-overrides CH.08 — the main-agent row (the extra line under the input)
++    // toggles between compact (exactly one row) and expanded (one row per plan
++    // step). The mode lives in `statusBar.agentRowMode` so the /settings toggle
++    // and the hotkey share one source; the hotkey write is in-memory only.
++    const agentRowMode = normalizeAgentRowMode(channel.statusBar?.agentRowMode);
++    const toggleAgentRowMode = () => {
++        channel.setStatusBar?.({ agentRowMode: nextAgentRowMode(agentRowMode) });
++    };
+     const [thinkingVisible, setThinkingVisible] = React.useState(true);
+     /** ctrl+r history-search entries (loaded on open, persists). */
+     const [historyEntries, setHistoryEntries] = React.useState([]);
+@@ -3302,6 +3313,13 @@
+             // Consume: same readline-shadowing rule as dashboard/showAll above.
+             event.stopImmediatePropagation();
+         }
++        else if (actionMatches('agentRowMode', input, key)) {
++            // dsh-overrides CH.08: toggle the main-agent row between compact
++            // (1 row) and expanded (one row per plan step). Default = compact.
++            toggleAgentRowMode();
++            // Consume: same readline-shadowing rule as dashboard/showAll above.
++            event.stopImmediatePropagation();
++        }
+         else if (plainReturn && !isSticky) {
+             // Enter while scrolled up returns to the bottom (CC's pill: the
+             // affordance now exists whenever the view is off the bottom, not
+@@ -3557,6 +3575,22 @@
+     const statusRow = channel.working === true
+         ? _jsx(WorkingSpinner, { spinnerStyle: channel.spinnerPrefs?.main, verbs: channel.spinnerVerbs, mode: channel.spinnerMode, hasActiveTools: channel.activeToolCount > 0, responseLengthRef: responseLengthRef, uploadTokensRef: uploadTokensRef, loadingStartTimeRef: loadingStartTimeRef, totalPausedMsRef: totalPausedMsRef, pauseStartTimeRef: pauseStartTimeRef, thinkingStatus: thinkingStatus, inlineRow: true })
+         : null;
++    // dsh-overrides CH.08 — DSH-BOTTOM-LAYOUT-STACK. The bottom stack, top to
++    // bottom: transcript → subagent list → [adaptive gap] → input →
++    // [adaptive gap] → main-agent row → status line. The blank rows appear
++    // ONLY when the pane clears BOTH the rows and the columns threshold, so a
++    // phone or a small pane keeps zero gaps above and below the input.
++    const adaptiveGap = adaptiveGapRows({ rows: terminalRows, columns: terminalColumns }) > 0;
++    // The main-agent row narrates the plan: the todo list is the plan (step per
++    // todo), the first in-progress item is the active step. No todos → no row
++    // (MainAgentRow returns null), so an idle session gains no extra line.
++    const mainAgentPlan = (() => {
++        const todos = channel.todos ?? [];
++        const steps = todos.map(todo => (typeof todo.content === 'string' ? todo.content : ''));
++        const inProgress = todos.findIndex(todo => todo.status === 'in_progress');
++        const currentIndex = inProgress >= 0 ? inProgress : 0;
++        return { steps, currentIndex };
++    })();
+     return (_jsxs(Box, { ref: wakeTickRef, backgroundColor: appBackground, flexDirection: "column", flexGrow: 1, width: "100%", justifyContent: "flex-end", ...(fullscreen || terminalRows <= 0 ? {} : { height: terminalRows, flexShrink: 0 }), children: [_jsxs(Box, { flexDirection: "row", flexGrow: channel.rows.length > 0 ? 1 : 0, flexShrink: 1, width: "100%", children: [_jsxs(ScrollBox, { ref: setHandle, flexDirection: "column", flexGrow: 1, flexShrink: 1, stickyScroll: true, maxViewportHeight: inlineScrollMaxHeight,
+                 // dsh-overrides 23: pinned-frame slack goes ABOVE the
+                 // transcript (content hugs the footer) — see ScrollBox's
+@@ -3598,7 +3632,7 @@
+                         // the bottom push when a new status was written into it — cannot exist.
+                         // The animated status now lives in the status bar data row (StatusLine
+                         // statusRow/statusActive below).
+-                        _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: currentViewMode(todoCollapsed, channel.statusBar?.subagentRows), onToggle: cycleGoalTodoView }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
++                        _jsx(GoalTodoPanel, { channel: channel, collapsed: todoCollapsed, viewMode: viewModeFromSettings(channel.statusBar, todoCollapsed), onToggle: cycleGoalTodoView }), recap !== null && recap.auto && !recap.expanded && (_jsx(AutoRecapRow, { summary: recap.summary, streaming: !recap.done, onExpand: () => setRecap(prev => (prev ? { ...prev, expanded: true } : prev)), onDismiss: () => closeRecap() })), balance !== null && (_jsx(BalanceReportRow, { result: balance.result, refreshing: balance.refreshing, tokens: channel.tokens, model: channel.model, onRefresh: runBalance, onDismiss: () => setBalance(null) })), statusEntries.length > 0 && (_jsx(Text, { dimColor: true, wrap: "truncate", children: statusEntries.map(entry => entry.text).join(' · ') })), approvalPanelNode !== null ? (approvalPanelNode) : dialogSnapshot !== null ? (_jsx(ExtensionDialog, { dialog: dialogSnapshot, onDecide: value => dialogs.decide(dialogSnapshot.key, value), onCancel: () => dialogs.cancel(dialogSnapshot.key) }, dialogSnapshot.key)) : overlay.kind === 'tips' ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(TipsPanel, { onClose: () => dispatchOverlay({ type: 'close-if', kind: 'tips' }) }) })) : recap !== null && (!recap.auto || recap.expanded) ? (_jsx(Box, { flexDirection: "column", marginTop: 1, children: _jsx(RecapPanel, { summary: recap.summary, title: recap.title, error: recap.error, streaming: !recap.done, titleApplied: recap.titleApplied, onClose: () => {
+                                 // An expanded auto recap collapses back to its dim row;
+                                 // a manual /recap closes outright.
+                                 if (recap.auto) {
+@@ -3621,7 +3655,7 @@
+                                 void setClipboard(btw.answer ?? '').then(raw => { if (raw)
+                                     writeRaw?.(raw); });
+                                 channel.notify(t('copied-chars', { n: (btw.answer ?? '').length }), { timeoutMs: 1500 });
+-                            } }) })) : questionPanelNode !== null ? (questionPanelNode) : (_jsx(PromptInput, { channel: channel, helpOpen: helpOpen, onToggleHelp: () => { setHelpOpen(previous => !previous); }, onRunCommand: runCommand, selectionActive: promptSelectionActive, fillText: historyFill, onFillConsumed: () => { setHistoryFill(null); }, onRewindRequest: openRewind, onBackgroundRequest: backgroundToAgentView, backgroundAgentsNeedingInput: 
++                            } }) })) : questionPanelNode !== null ? (questionPanelNode) : (_jsxs(React.Fragment, { children: [adaptiveGap && _jsx(Box, { height: 1 }, 'input-top-gap'), _jsx(PromptInput, { channel: channel, helpOpen: helpOpen, onToggleHelp: () => { setHelpOpen(previous => !previous); }, onRunCommand: runCommand, selectionActive: promptSelectionActive, fillText: historyFill, onFillConsumed: () => { setHistoryFill(null); }, onRewindRequest: openRewind, onBackgroundRequest: backgroundToAgentView, backgroundAgentsNeedingInput: 
+                         // Only the real channel supplies the seam; pre-agent-view test
+                         // stubs must not grow the footer row (layout-dependent
+                         // regressions pin the visible row count). The footer only
+@@ -3632,7 +3666,7 @@
+                         // clock and shifting every row-count layout invariant.
+                         channel.agentViewRows !== undefined && backgroundAgentsNeedingInput > 0
+                             ? backgroundAgentsNeedingInput
+-                            : undefined, controllerRef: promptControllerRef })), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, statusRow: statusRow, statusActive: statusActive, wake: wakeBand === undefined
++                            : undefined, controllerRef: promptControllerRef })] })), adaptiveGap && _jsx(Box, { height: 1 }, 'agent-row-gap'), _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, statusRow: statusRow, statusActive: statusActive, wake: wakeBand === undefined
+                             ? undefined
+                             : {
+                                 band: wakeBand,
+--- a/lib/types/utils/keymap.js
++++ b/lib/types/utils/keymap.js
+@@ -179,6 +179,12 @@
+     // the header hint (todoFoldMod reads effectiveCombos[0]) keeps its stable
+     // "ctrl+q to fold" text; both combos toggle through actionMatches.
+     { id: 'todoFold', defaults: ['ctrl+q', 'alt+m'] },
++    // dsh-overrides CH.08: the main-agent row (the extra line under the input)
++    // toggles between compact (1 row) and expanded (one row per plan step).
++    // `alt+p` (p = plan) — free of every other binding; the Cyrillic `з` alias
++    // covers the same physical key on a Russian layout. ctrl+p stays on
++    // contextPanel, so no collision.
++    { id: 'agentRowMode', defaults: ['alt+p', 'alt+з'] },
+     { id: 'expandEditor', defaults: ['ctrl+shift+e'] },
+ ];
+ const DEFAULT_COMBO_MAP = new Map(SHORTCUT_ACTIONS.map(action => [action.id, action.defaults.map(parseCombo).filter((combo) => combo !== undefined)]));
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -734,6 +734,12 @@
+             hintEn: d => `Fold/unfold the goal/todo panel. Default: ${d}.`,
+             hintZh: d => `折叠/展开目标与待办面板。默认 ${d}。`,
+         },
++        agentRowMode: {
++            label: 'Main-agent row mode shortcut',
++            zh: '主代理行模式快捷键',
++            hintEn: d => `Toggle the main-agent row between compact (1 row) and expanded (one row per plan step). Default: ${d}.`,
++            hintZh: d => `在主代理行的紧凑（1 行）与展开（每个计划步骤一行）之间切换。默认 ${d}。`,
++        },
+         expandEditor: {
+             label: 'Fullscreen editor shortcut',
+             zh: '全屏草稿编辑快捷键',

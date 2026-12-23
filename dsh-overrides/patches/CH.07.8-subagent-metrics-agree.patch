@@ -1,0 +1,175 @@
+# Goal:      CH.07.8 — DSH-SUBAGENT-METRICS-AGREE: токен-метрики субагента —
+#            поля одного снапшота согласованы (UI-3 аудита UI-POLISH-BUGS,
+#            волна 2). Симптом: при usage input=500/output=1700 карточка
+#            рендерила «↑1kt ↓2kt · 2kt» — io-поле (formatTokensIO) округляет
+#            КАЖДУЮ компоненту Math.round(n/1000) независимо (подразумевает
+#            3kt), kt-поле (formatKt) округляет СУММУ сырых токенов (2200 →
+#            2kt) — поля disagree. ПРАВИЛО (закреплено в docstring
+#            formatKtIO/formatTokensIO): kt = СУММА ОКРУГЛЁННЫХ КОМПОНЕНТ
+#            toKt(in)+toKt(out); io из total НЕ выводится — сплит in/out
+#            (фича CH.07.5) первичен, из суммы его не восстановить, тотал
+#            следует за показанными компонентами.
+#            Доработка по ревью 2b73d58 (null-семантика): null-компонента =
+#            НЕТ ДАННЫХ, не ноль (персист JSON хранит null; subagents.js
+#            setTokens кладёт null как есть — снапшот {input:null,
+#            output:null, total:2200}). Обе компоненты null/undefined →
+#            фоллбэк на toKt(total), io опускается (как в total-only) —
+#            ТОТАЛ НИКОГДА НЕ ПРЯЧЕТСЯ (баг ревью: старый hasSplit
+#            `!== undefined` считал null живым сплитом → kt=0+0=null, при
+#            2200 токенах исчезали ОБА поля). Одна компонента живая, вторая
+#            null → считаем только живую: kt=toKt(живой), io — одна стрелка
+#            без хвоста второй («↑1kt» / «↓2kt»), нулевой хвост «↓0kt» не
+#            рисуется. Реализация: (1) toKt поднят в module-scope — одно
+#            правило округления вместо двух копий (io + total); (2)
+#            formatTokensIO: null-компоненты опускают свою стрелку;
+#            (3) НОВЫЙ экспорт formatKtIO(input, output, total): любая живая
+#            компонента → kt=toKt(in)+toKt(out) (total игнорируется —
+#            показанный тотал = сумма показанных), обе нет → toKt(total);
+#            null при нуле; (4) карточка SubagentMessage и обе поверхности
+#            GoalTodoPanel (cards-мета + agentMetaText) считают kt через
+#            formatKtIO — одно число на снапшот на всех поверхностях;
+#            (5) formatKt НЕ тронут — семантика round(total/1000) сохранена
+#            (контракт subagent-card-compact).
+# Family:    CH.07
+# Status:    live
+# Files:     lib/types/components/Chat/SubagentMessage.js,
+#            lib/types/components/GoalTodoPanel.js
+# Marker:    DSH-SUBAGENT-METRICS-AGREE
+# Evidence:  node --test tests/subagent-metrics-agree.test.mjs → 44/44 pass
+#            0 fail (RED доработки на теле v1: 2 fail — «односторонняя пара»
+#            formatTokensIO(500,null)='↑1kt ↓0kt'≠'↑1kt' и «персист-null
+#            снапшот» formatKtIO(null,null,2200)=null≠'2kt'; кейсы аудита
+#            500/1700 → 3kt, 1499/1499 → 2kt, 0/0 → null; null-кейсы
+#            {null,null,2200}→'2kt', (500,null)→kt'1kt'/io'↑1kt',
+#            (null,1700)→kt'2kt'/io'↓2kt'; оракул: сумма стрелок io == kt,
+#            либо оба null — по построению);
+#            tests/subagent-type-metrics.test.mjs 18/18 +
+#            tests/goaltodo-header-fixes.test.mjs 10/10 +
+#            tests/subagent-view-cycle.test.js 28/28 +
+#            tests/subagent-card-compact.test.js 15/15 → 0 fail (TUI_BASE=
+#            scratch full-stack); fresh-apply серии 133 на чистый pristine
+#            ручным patch -p1: applied=133 failed=0, .rej=0. Спека
+#            .claude/handoff/20261104/UI-POLISH-BUGS.md (UI-3); ревью 2b73d58
+#            (null-компоненты).
+# Upstream:  not-applicable
+# Added:     2026-11-07 (TG-DSH-TESTGAP-20261107, волна-2 UI-3; доработка —
+#            ревью 2b73d58)
+--- a/lib/types/components/Chat/SubagentMessage.js
++++ b/lib/types/components/Chat/SubagentMessage.js
+@@ -35,22 +35,63 @@
+ function totalTokensOf(row) {
+     return row.tokens?.total ?? ((row.tokens?.input ?? 0) + (row.tokens?.output ?? 0));
+ }
++/** One token count rounded to whole thousands — the SHARED rounding rule of
++ *  the token fields (io pair + total): one drift surface instead of two. */
++const toKt = (n) => Math.round((Number(n) || 0) / 1000);
+ /** Token count as `<N>kt` (whole thousands), or null when zero — the header
+  *  omits the field instead of rendering `0kt`. Pure — unit-tested. */
+ export function formatKt(total = 0) {
+-    const kt = Math.round((Number(total) || 0) / 1000);
++    const kt = toKt(total);
+     return kt > 0 ? `${kt}kt` : null;
+ }
+ /**
+  * dsh-overrides CH.07.5 — DSH-SUBAGENT-TYPE-METRICS: input/output tokens as a
+  * compact `↑<in> ↓<out>` pair in whole thousands, or null when both are zero
+  * (the field is omitted rather than rendered `↑0 ↓0`). Pure — unit-tested.
++ * dsh-overrides CH.07.8 — DSH-SUBAGENT-METRICS-AGREE: a null/undefined
++ * component is NO DATA (persisted JSON keeps nulls; setTokens stores them
++ * as-is) — its arrow is dropped, so a live input over a null output renders
++ * `↑1kt` with no `↓0kt` tail. Null when no arrow is left or every visible
++ * component rounds to zero. Pure — unit-tested.
+  */
+ export function formatTokensIO(input, output) {
+-    const toKt = (n) => Math.round((Number(n) || 0) / 1000);
+-    const i = toKt(input);
+-    const o = toKt(output);
+-    return i > 0 || o > 0 ? `↑${i}kt ↓${o}kt` : null;
++    const hasIn = input !== null && input !== undefined;
++    const hasOut = output !== null && output !== undefined;
++    if (!hasIn && !hasOut)
++        return null;
++    const i = hasIn ? toKt(input) : 0;
++    const o = hasOut ? toKt(output) : 0;
++    if (i <= 0 && o <= 0)
++        return null;
++    const parts = [];
++    if (hasIn)
++        parts.push(`↑${i}kt`);
++    if (hasOut)
++        parts.push(`↓${o}kt`);
++    return parts.join(' ');
++}
++/**
++ * dsh-overrides CH.07.8 — DSH-SUBAGENT-METRICS-AGREE: the `Nkt` total shown
++ * next to the `↑in ↓out` pair is the SUM OF THE ROUNDED COMPONENTS
++ * (toKt(in) + toKt(out)), so the two fields of one snapshot agree by
++ * construction — `↑1kt ↓2kt` totals `3kt`, never the raw-sum rounding `2kt`
++ * (round(in/1000) + round(out/1000) ≠ round((in+out)/1000) on fractional
++ * remainders; the split pair is the CH.07.5 feature, the total follows it).
++ * A null/undefined component is NO DATA, not zero (persisted JSON keeps
++ * nulls): when BOTH are absent the total falls back to toKt(total) — a
++ * total-only snapshot keeps its total field and the io pair is omitted, so
++ * a persisted {null, null, 2200} row renders `2kt`, never an empty header;
++ * when one component is live the total counts it alone (input=500 over a
++ * null output totals `1kt`). Null when zero (the field is omitted).
++ * Pure — unit-tested.
++ */
++export function formatKtIO(input, output, total) {
++    const hasIn = input !== null && input !== undefined;
++    const hasOut = output !== null && output !== undefined;
++    if (!hasIn && !hasOut)
++        return formatKt(total ?? 0);
++    const kt = (hasIn ? toKt(input) : 0) + (hasOut ? toKt(output) : 0);
++    return kt > 0 ? `${kt}kt` : null;
+ }
+ /** One-cell status glyph; no leading space — the card owns exactly one
+  *  gutter (its paddingLeft), and the glyph→label gap is a single cell. */
+@@ -141,7 +182,7 @@
+         if (io !== null)
+             metaFields.push({ key: 'io', text: io, cells: 0 });
+     }
+-    const kt = formatKt(totalTokensOf(subagent));
++    const kt = formatKtIO(subagent.tokens?.input, subagent.tokens?.output, totalTokensOf(subagent));
+     if (kt !== null)
+         metaFields.push({ key: 'kt', text: kt, cells: 0 });
+     for (const field of metaFields)
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -11,7 +11,10 @@
+ // dsh-overrides 84 — DSH-SUBAGENT-VIEW-CYCLE: cards mode reuses the transcript
+ // card's formatters (no second duration/token implementation to drift).
+ // dsh-overrides CH.07.5: formatTokensIO joins the shared set (in/out split).
+-import { formatElapsed, formatKt, formatTokensIO } from './Chat/SubagentMessage.js';
++// dsh-overrides CH.07.8 — DSH-SUBAGENT-METRICS-AGREE: formatKtIO replaces
++// formatKt here — the panel total rides the rounded in/out components, the
++// same number the transcript card shows for the same agent.
++import { formatElapsed, formatKtIO, formatTokensIO } from './Chat/SubagentMessage.js';
+ // dsh-overrides TG.16.1 — DSH-SUBAGENT-ROW-FIXED-1: pure one-row projection.
+ import { projectAgentRow, subagentRowHeight } from './Chat/subagentRow.js';
+ import { modLabel } from '../utils/modifiers.js';
+@@ -687,7 +690,11 @@
+                 if (io !== null)
+                     meta.push(io);
+             }
+-            const kt = formatKt(subagentTokenTotal(agent));
++            // dsh-overrides CH.07.8 — DSH-SUBAGENT-METRICS-AGREE: the total
++            // is the sum of the ROUNDED in/out components (agrees with the
++            // adjacent io pair by construction); total-only rows fall back
++            // to the raw total.
++            const kt = formatKtIO(agent.tokens?.input, agent.tokens?.output, subagentTokenTotal(agent));
+             if (kt !== null)
+                 meta.push(kt);
+             const baseLabel = agent.label || agent.description || agent.anchorTodo || '';
+@@ -773,7 +780,10 @@
+         if (progress !== undefined && progress.total > 0)
+             parts.push(`${progress.done}/${progress.total}`);
+         parts.push(formatElapsed(subagentElapsedMs(agent, Date.now())));
+-        const kt = formatKt(subagentTokenTotal(agent));
++        // dsh-overrides CH.07.8 — DSH-SUBAGENT-METRICS-AGREE: same agreeing
++        // total as the cards meta and the transcript card — one number per
++        // snapshot across all subagent surfaces.
++        const kt = formatKtIO(agent.tokens?.input, agent.tokens?.output, subagentTokenTotal(agent));
+         if (kt !== null)
+             parts.push(kt);
+         return parts.join(' · ');

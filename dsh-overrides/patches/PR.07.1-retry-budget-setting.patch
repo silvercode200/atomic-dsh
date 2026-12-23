@@ -1,0 +1,222 @@
+# Goal:      dsh-overrides PR.07.1 — бюджет ретраев по умолчанию и настройка
+#            dsh-tui.retryBudgetMin (TG-DSH-DEBTS-20261222 d6, D-c). Бюджет
+#            ретраев жил только через env DSH_RETRY_BUDGET_MIN (юзер env не
+#            запускает) или старый per-provider 37×120s fallback. Патч: новый
+#            lib/types/retryBudgetPrefs.js — tolerant schema-поле
+#            retryBudgetMin (минуты; unset = дефолт 60 из core 11; 0 = бюджет
+#            выключен → vanilla maxRetries; clamp 0..1440), resolve-семантика
+#            env без смены смысла (unset→60, >0→минуты, 0/мусор/пусто→0) и
+#            мост setting→env (внешний env всегда побеждает: kill-switch/VM-
+#            пробы; своё значение заменяется/удаляется при смене/unset).
+#            plugin.js: schema dsh-tui.retryBudgetMin + apply на boot/watch.
+#            streamStallRetry.js: resolveStreamStallBudgetMs() читает тот же
+#            резолвер (дефолт 60 мин; clamp 1440 как прежний envInt).
+# Family:    PR.07
+# Status:    live
+# Files:     lib/types/retryBudgetPrefs.js (new),
+#            lib/types/dsh-adapter/plugin.js,
+#            lib/types/dsh-adapter/streamStallRetry.js
+# Marker:    DSH-PR071-RETRY-BUDGET
+# Require:   lib/types/retryBudgetPrefs.js :: export function normalizeRetryBudgetMin
+# Require:   lib/types/retryBudgetPrefs.js :: export function resolveRetryBudgetMin
+# Require:   lib/types/retryBudgetPrefs.js :: export function applyRetryBudgetSetting
+# Require:   lib/types/dsh-adapter/plugin.js :: retryBudgetMin: retryBudgetSetting.required(false)
+# Require:   lib/types/dsh-adapter/plugin.js :: applyRetryBudgetSetting(value.retryBudgetMin)
+# Require:   lib/types/dsh-adapter/streamStallRetry.js :: resolveRetryBudgetMin
+# Evidence:  tests/retry-budget-default.test.mjs (RED до core 11/PR.07.1:
+#            default 60 нет, retryBudgetPrefs.js отсутствует; GREEN после);
+#            apply failed=0; lint FAIL:0; series PASS
+# Upstream:  not-applicable
+# Added:     2026-12-22
+
+--- /dev/null
++++ b/lib/types/retryBudgetPrefs.js
+@@ -0,0 +1,100 @@
++/**
++ * Retry-budget preferences (PR.07.1, TG-DSH-DEBTS-20261222 d6).
++ *
++ * The request retry budget used to exist only through the
++ * `DSH_RETRY_BUDGET_MIN` environment variable (the owner never sets env
++ * vars) or the old per-provider 37×120s fallback. This module owns the
++ * settings.yaml key `dsh-tui.retryBudgetMin` (minutes; unset = 60-minute
++ * default) and bridges it to the env knob read by the core retry plugin
++ * and the stream-stall controller:
++ *   - an explicit external env DSH_RETRY_BUDGET_MIN always wins
++ *     (kill-switch `0`, VM probes);
++ *   - a value written by this module from settings is replaced when the
++ *     setting changes and removed when the setting is cleared;
++ *   - `0` in settings disables the wall-clock budget (vanilla maxRetries).
++ *
++ * Marker: DSH-PR071-RETRY-BUDGET
++ * @module retry-budget-prefs
++ */
++import Schema from '@deepseek-ai/schemastery';
++
++/** Env knob shared with the core retry plugin and streamStallRetry. */
++export const RETRY_BUDGET_ENV = 'DSH_RETRY_BUDGET_MIN';
++/** Default wall-clock retry budget in minutes when neither env nor setting is present. */
++export const RETRY_BUDGET_DEFAULT_MIN = 60;
++/** Upper clamp for the setting (24 h) — matches the stream-stall env bound. */
++export const RETRY_BUDGET_MAX_MIN = 24 * 60;
++
++/** Last env value written by this module per env object (external values win). */
++const ownedEnvValues = new WeakMap();
++
++/**
++ * Normalize a `dsh-tui.retryBudgetMin` value: finite number or numeric
++ * string in minutes, rounded and clamped to 0..1440; anything else →
++ * undefined (unset). Junk must never throw here — a failed field would fail
++ * the WHOLE dsh-tui settings section resolve.
++ * @param value - Raw settings value (number, string, or junk).
++ * @returns Integer minutes in 0..1440, or undefined for unset/junk.
++ */
++export function normalizeRetryBudgetMin(value) {
++    let n;
++    if (typeof value === 'number')
++        n = value;
++    else if (typeof value === 'string' && value.trim() !== '')
++        n = Number(value.trim());
++    else
++        return undefined;
++    if (!Number.isFinite(n))
++        return undefined;
++    return Math.max(0, Math.min(RETRY_BUDGET_MAX_MIN, Math.round(n)));
++}
++
++/** Tolerant settings-schema field (Schema.any + normalizer, same rule as cardFill). */
++export const retryBudgetSetting = Schema.transform(Schema.any(), normalizeRetryBudgetMin);
++
++/**
++ * Resolve the effective retry budget in minutes. This mirrors the core
++ * plugin's env semantics: env unset → 60-minute default; positive finite
++ * minutes → override; 0/empty/invalid → 0 (budget off, vanilla maxRetries).
++ * @param env - Environment-like object; defaults to process.env.
++ * @returns Minutes (0 = budget disabled; may exceed 1440 if env does).
++ */
++export function resolveRetryBudgetMin(env = process.env) {
++    const raw = env[RETRY_BUDGET_ENV];
++    if (raw === undefined || raw === null)
++        return RETRY_BUDGET_DEFAULT_MIN;
++    const text = String(raw).trim();
++    if (text === '')
++        return 0;
++    const minutes = Number(text);
++    if (!Number.isFinite(minutes) || minutes <= 0)
++        return 0;
++    return minutes;
++}
++
++/**
++ * Bridge the settings value into the env knob. An external env value wins
++ * and is never overwritten or removed; a value this module wrote earlier is
++ * replaced on change and removed when the setting is unset (returning to the
++ * code default). Setting `0` writes `'0'` (budget explicitly disabled).
++ * @param value - Raw `dsh-tui.retryBudgetMin` setting value.
++ * @param env - Environment-like object; defaults to process.env.
++ */
++export function applyRetryBudgetSetting(value, env = process.env) {
++    const target = env;
++    const normalized = normalizeRetryBudgetMin(value);
++    const owned = ownedEnvValues.get(target);
++    const raw = target[RETRY_BUDGET_ENV];
++    const external = raw !== undefined && raw !== owned;
++    if (external)
++        return;
++    if (normalized === undefined) {
++        if (raw !== undefined)
++            delete target[RETRY_BUDGET_ENV];
++        ownedEnvValues.delete(target);
++        return;
++    }
++    const next = String(normalized);
++    target[RETRY_BUDGET_ENV] = next;
++    ownedEnvValues.set(target, next);
++}
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -38,6 +38,8 @@
+ import { beginRestartAttempt, checkForTuiUpdate, installedTuiVersion, isBootDeadlockTarget, isStandaloneRuntime, isVersionNewer, logRestartEvent, resolveDshProfileName, resolveTuiUpdateTarget, restartTui, updateTuiAndRestart, writeHandoffNotice } from '../update.js';
+ import { getLang, isLang, resolveStartupLang, setLang, t, writeLangPref } from '../i18n.js';
+ import { animationsSetting, saturationSetting, cardFillOpacitySetting, cardFillSetting, DEFAULT_STATUS_BAR, normalizeScrollGutter, normalizeStatusBar, normalizeToolBackground, normalizeSaturationStyle } from '../tuiDisplayPrefs.js';
++// DSH-PR071-RETRY-BUDGET: settings.yaml dsh-tui.retryBudgetMin bridge.
++import { retryBudgetSetting, applyRetryBudgetSetting } from '../retryBudgetPrefs.js';
+ import { draftComboConflicts, effectiveComboString, parseComboDraft, setKeymapOverrides, SHORTCUT_ACTIONS, } from '../utils/keymap.js';
+ import { detectLegacyEnv, migrateLegacyDataDir, RENAMED_ENV } from '../utils/paths.js';
+ import { attachHerdrIntegration } from '../herdr.js';
+@@ -542,6 +544,12 @@
+             // `?? config.foldTerminalCommand ?? false` already supplies the
+             // default and keeps cordis.yml decisive.
+             foldTerminalCommand: Schema.boolean(),
++            // DSH-PR071-RETRY-BUDGET: wall-clock retry budget in minutes
++            // (settings.yaml dsh-tui.retryBudgetMin). No schema default:
++            // unset leaves the env absent so the 60-minute code default
++            // applies; 0 disables the budget (vanilla maxRetries); external
++            // env DSH_RETRY_BUDGET_MIN still wins.
++            retryBudgetMin: retryBudgetSetting.required(false),
+             promptSessionLabel: Schema.boolean().default(false),
+             // No schema default (same rule as foldTerminalCommand): applyDisplay
+             // resolves `?? config.expandEditor ?? true` so cordis.yml stays
+@@ -785,6 +793,12 @@
+             }
+             setKeymapOverrides(merged);
+         };
++        // DSH-PR071-RETRY-BUDGET: bridge the settings key into the env knob
++        // read by the core retry plugin and streamStallRetry. An explicit
++        // external env value always wins (kill-switch / VM probes).
++        const applyRetryBudget = (value) => {
++            applyRetryBudgetSetting(value.retryBudgetMin);
++        };
+         const apply = (next) => {
+             applyLayout(next);
+             applyWhale(next);
+@@ -793,6 +807,7 @@
+             applyDisplay(next);
+             applyAppearance(next);
+             applyShortcuts(next);
++            applyRetryBudget(next);
+             applyFullscreen(next);
+         };
+         // One-time fullscreen factory-default migration (companion to the
+--- a/lib/types/dsh-adapter/streamStallRetry.js
++++ b/lib/types/dsh-adapter/streamStallRetry.js
+@@ -39,14 +39,18 @@
+  *   the limit is unreachable and a broken relay loops forever.
+  *
+  * Budget: N attempts (default 3; `DSH_STREAM_RETRY_ATTEMPTS` may set 1..5)
+- * with exponential backoff 2s..8s. An optional wall-clock cap reuses the
+- * existing `DSH_RETRY_BUDGET_MIN` minutes knob: when set, a retry chain older
+- * than that window stops. Attempts restart only on real owner input.
++ * with exponential backoff 2s..8s. A wall-clock cap reuses the shared retry
++ * budget (settings `dsh-tui.retryBudgetMin`, env `DSH_RETRY_BUDGET_MIN`,
++ * default 60 min; PR.07.1): a retry chain older than that window stops;
++ * `0` disables the cap. Attempts restart only on real owner input.
+  *
+  * Marker: DSH-STREAM-STALL-RETRY
+  * @module dsh-adapter/stream-stall-retry
+  */
+ 
++// DSH-PR071-RETRY-BUDGET: shared settings/env retry-budget resolver.
++import { resolveRetryBudgetMin, RETRY_BUDGET_MAX_MIN } from '../retryBudgetPrefs.js';
++
+ /** Default number of automatic retries after the first stalled turn. */
+ export const STREAM_STALL_RETRY_LIMIT = 3;
+ /** First backoff delay; doubles per attempt up to the cap. */
+@@ -284,12 +288,15 @@
+ }
+ 
+ /**
+- * Resolve the optional wall-clock cap in milliseconds from the existing
+- * retry-budget knob. 0 means "no wall-clock cap".
++ * Resolve the wall-clock cap in milliseconds from the shared retry-budget
++ * resolver (settings dsh-tui.retryBudgetMin -> env -> 60-min default).
++ * 0 means "no wall-clock cap" (setting/env explicitly 0).
+  * @returns Non-negative milliseconds.
+  */
+ export function resolveStreamStallBudgetMs() {
+-    return envInt('DSH_RETRY_BUDGET_MIN', 0, 0, 24 * 60) * 60000;
++    // DSH-PR071-RETRY-BUDGET: preferences bridge (dsh-tui.retryBudgetMin) or
++    // the 60-minute code default; clamp matches the old envInt 0..1440 bound.
++    return Math.min(RETRY_BUDGET_MAX_MIN, resolveRetryBudgetMin()) * 60000;
+ }
+ 
+ /**

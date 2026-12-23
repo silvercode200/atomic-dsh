@@ -1,0 +1,133 @@
+# Goal:      PI.05.4 — план plan-review печатается в ленту транскрипта ЦЕЛИКОМ
+#            (обычный скролл ленты), а вопрос+опции остаются ПОД ним в нижнем
+#            стеке. Владелец: «мне надо чтобы он [план] был выведен в терминал,
+#            а не листался ... скроллом обычным должен видеть его ВЫВЕДЕННЫМ над
+#            вопросом согласия».
+# Family:    PI.05
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js,
+#            lib/types/dsh-adapter/channel.d.ts,
+#            lib/types/screens/Chat.js,
+#            lib/types/i18n.js
+# Marker:    DSH-PLAN-TO-TRANSCRIPT
+# Evidence:  node --test tests/plan-review-transcript.test.mjs → 0 fail;
+#            bash scripts/patch-stack-lint.sh → FAIL:0
+# Upstream:  not-applicable
+# Added:     2026-11-03
+#
+# Маркер-пост-чек PI.05.4: строка `const LOCAL_OUTPUT_UNLIMITED` живёт в
+# lib/types/dsh-adapter/channel.js (marker_file). pushLocal получает опц. 3-й
+# аргумент options {full|limit}: plan-review уходит БЕЗ 240-клипа (Ф3 спеки),
+# остальные вызовы — прежний preview(line, 240).
+#
+# База: левая сторона = upstream 0.10.0-beta.4 + стек PATCH-SERIES ДО PI.05.4
+# (CH.07.6 правит i18n.js — учтён в базе; патчи ПОСЛЕ PI.05.4 — TR.10.1,
+# CH.07.7 — моих файлов не касаются, порядок безопасен). Якоря диффа:
+# channel.js @@ -406 / -5846, Chat.js @@ -262, i18n.js @@ -969.
+
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -406,6 +406,13 @@
+ const RESULT_PREVIEW_LIMIT = 240;
+ /** Local `!`-command output cap (mirrors the result preview limit). */
+ const LOCAL_OUTPUT_LIMIT = 240;
++// DSH-PLAN-TO-TRANSCRIPT (PI.05.4): a plan-review body is a document the user
++// reads with the normal transcript scroll, NOT a 240-char preview — pushing it
++// through the local-output clip dropped every step past the first line
++// ("плана НЕ МОГУ ПРОЧЕСТЬ, он выводится не весь"). pushLocal accepts an
++// options.limit override (or options.full) for such bodies; the 240 cap stays
++// the default so existing callers are byte-identical.
++const LOCAL_OUTPUT_UNLIMITED = Number.MAX_SAFE_INTEGER;
+ /**
+  * In-memory transcript window cap. Older rows beyond this count are FOLDED:
+  * their full-text fields (assistant/reasoning text, tool args/results) are
+@@ -5846,13 +5853,20 @@
+         closePluginScene() {
+             sceneRuntime?.close();
+         },
+-        pushLocal(title, lines) {
++        // DSH-PLAN-TO-TRANSCRIPT (PI.05.4): `options.limit` (or `options.full`)
++        // lifts the local-output clip for a body the user must read in full
++        // (plan review). Absent options -> the historic 240-char preview, so
++        // every existing caller is unchanged.
++        pushLocal(title, lines, options) {
++            const limit = options?.full === true
++                ? LOCAL_OUTPUT_UNLIMITED
++                : (options?.limit ?? LOCAL_OUTPUT_LIMIT);
+             state.rows.push({ id: nextRowId++, kind: 'local', text: title });
+             for (const line of lines) {
+                 state.rows.push({
+                     id: nextRowId++,
+                     kind: 'local-output',
+-                    text: preview(line, LOCAL_OUTPUT_LIMIT),
++                    text: preview(line, limit),
+                 });
+             }
+             state.emit();
+--- a/lib/types/dsh-adapter/channel.d.ts
++++ b/lib/types/dsh-adapter/channel.d.ts
+@@ -838,7 +838,7 @@
+     compact(): void;
+     /** Render a multi-line local report in the transcript (`/status`,
+      *  `/doctor`, …): a `local` row plus one `local-output` row per line. */
+-    pushLocal(title: string, lines: readonly string[]): void;
++    pushLocal(title: string, lines: readonly string[], options?: { full?: boolean; limit?: number }): void;
+     /** MCP server/tool status for /mcp: one line per server, or setup guidance. */
+     mcpStatus(): string[];
+     /** Write the conversation transcript to `dsh-tui-export-<ts>.md` in the
+@@ -1228,7 +1228,7 @@
+     /** Manually compact the session history (CC's /compact). */
+     compact(): void;
+     /** Multi-line local report (`/status`, `/doctor`, …). */
+-    pushLocal(title: string, lines: readonly string[]): void;
++    pushLocal(title: string, lines: readonly string[], options?: { full?: boolean; limit?: number }): void;
+     /** MCP server/tool status for /mcp: one line per server, or setup guidance. */
+     mcpStatus(): string[];
+     /** Export the transcript to a markdown file (CC's /export). */
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -262,6 +262,32 @@
+             }
+         }
+     }, [channel, questionSnapshot, questionStore]);
++    // DSH-PLAN-TO-TRANSCRIPT (PI.05.4): when a plan-review ask opens, print the
++    // plan into the transcript ABOVE the panel so the user reads it with the
++    // normal scroll instead of a clipped slit ("мне надо чтобы он [план] был
++    // выведен в терминал, а не листался"). A Set of already-printed snapshot
++    // keys guards against double-printing: not just re-renders of the ACTIVE
++    // question, but also onBack navigation into a question printed earlier in
++    // the same batch (backCurrent reverts the index → the key recurs). The set
++    // resets whenever the questionnaire closes; the full plan (no 240-char
++    // preview) rides pushLocal's `full` opt. The panel below stays the decision
++    // card (question + options).
++    const planPrintedKeysRef = React.useRef(new Set());
++    React.useEffect(() => {
++        if (questionSnapshot === null) {
++            planPrintedKeysRef.current = new Set();
++            return;
++        }
++        const key = questionSnapshot.key;
++        const question = questionSnapshot.question;
++        if (question?.intent?.kind !== 'plan-review' || typeof question.detail !== 'string')
++            return;
++        if (planPrintedKeysRef.current.has(key))
++            return;
++        planPrintedKeysRef.current.add(key);
++        const header = t('plan-review-inline-header');
++        channel.pushLocal(`${header}`, question.detail.split('\n'), { full: true });
++    }, [channel, questionSnapshot]);
+     const [expanded, setExpanded] = React.useState(false);
+     const [helpOpen, setHelpOpen] = React.useState(false);
+     const [handle, setHandle] = React.useState(null);
+--- a/lib/types/i18n.js
++++ b/lib/types/i18n.js
+@@ -969,6 +969,9 @@
+     'jobs-steer-killed': { zh: '我通过 /jobs 面板停止了后台任务 {{id}}（{{label}}）', en: 'I killed background job {{id}} ({{label}}) via the /jobs panel' },
+     // ── components/questions/PlanReviewPanel.tsx ────────────────────────
+     'plan-review-fallback-header': { zh: '计划评审', en: 'Plan review' },
++    // DSH-PLAN-TO-TRANSCRIPT (PI.05.4): divider title for the plan printed into
++    // the transcript above the decision card.
++    'plan-review-inline-header': { zh: '计划', en: 'Plan' },
+     'plan-review-feedback-placeholder': { zh: '输入反馈，告诉模型要改什么…', en: 'Tell the model what to change…' },
+     'plan-review-approve-needs-empty': { zh: '请先清空反馈再批准（或在输入行回车提交反馈）', en: 'Clear the feedback to approve (or press Enter on the input row to send it)' },
+     'plan-review-hint': { zh: '↑/↓ 选择 · 1/2 快选 · 打字输入反馈 · Enter 提交 · Esc 打断评审', en: '↑/↓ select · 1/2 quick-pick · type feedback · Enter submit · Esc dismiss' },

@@ -1,0 +1,607 @@
+{
+  "note": "Existing artifacts untouched. Copies of e2e_tools, e2e_exit and demo-cast-and-timeline.txt are under before/ for self-contained before/after comparison; original paths remain authoritative.",
+  "copied_into": [
+    "before/e2e_tools",
+    "before/e2e_exit",
+    "before/demo-cast-and-timeline.txt"
+  ],
+  "items": [
+    {
+      "path": "reports/recordings/e2e_boot",
+      "type": "recording_dir",
+      "cast_bytes": 782,
+      "cast_mtime": "2026-09-26T16:08:48.096188+00:00",
+      "frames": 3,
+      "summary": {
+        "frames": 1086,
+        "duration_s": 271.223,
+        "changed_frames": 3,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 4,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_ctx90",
+      "type": "recording_dir",
+      "cast_bytes": 782,
+      "cast_mtime": "2026-09-26T16:27:35.889815+00:00",
+      "frames": 3,
+      "summary": {
+        "frames": 1084,
+        "duration_s": 271.308,
+        "changed_frames": 3,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 4,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_exit",
+      "type": "recording_dir",
+      "cast_bytes": 21024,
+      "cast_mtime": "2026-09-26T16:46:33.649872+00:00",
+      "frames": 33,
+      "summary": {
+        "frames": 1123,
+        "duration_s": 280.686,
+        "changed_frames": 33,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": -1,
+        "last_nonempty_row_max": 52,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_long",
+      "type": "recording_dir",
+      "cast_bytes": 7870,
+      "cast_mtime": "2026-09-26T16:32:18.729945+00:00",
+      "frames": 5,
+      "summary": {
+        "frames": 1085,
+        "duration_s": 271.383,
+        "changed_frames": 5,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 52,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_panels",
+      "type": "recording_dir",
+      "cast_bytes": 782,
+      "cast_mtime": "2026-09-26T16:37:01.612928+00:00",
+      "frames": 3,
+      "summary": {
+        "frames": 1084,
+        "duration_s": 270.876,
+        "changed_frames": 3,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 4,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_resize",
+      "type": "recording_dir",
+      "cast_bytes": 782,
+      "cast_mtime": "2026-09-26T16:41:42.790773+00:00",
+      "frames": 3,
+      "summary": {
+        "frames": 1084,
+        "duration_s": 270.797,
+        "changed_frames": 3,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 4,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_short",
+      "type": "recording_dir",
+      "cast_bytes": 781,
+      "cast_mtime": "2026-09-26T16:13:28.654036+00:00",
+      "frames": 3,
+      "summary": {
+        "frames": 1084,
+        "duration_s": 270.814,
+        "changed_frames": 3,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 4,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_tools",
+      "type": "recording_dir",
+      "cast_bytes": 782,
+      "cast_mtime": "2026-09-26T16:18:10.921621+00:00",
+      "frames": 3,
+      "summary": {
+        "frames": 1086,
+        "duration_s": 271.333,
+        "changed_frames": 3,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 4,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/recordings/e2e_waves",
+      "type": "recording_dir",
+      "cast_bytes": 851,
+      "cast_mtime": "2026-09-26T16:22:53.928458+00:00",
+      "frames": 3,
+      "summary": {
+        "frames": 1085,
+        "duration_s": 271.225,
+        "changed_frames": 3,
+        "blank_ratio_min": 0.0,
+        "blank_ratio_max": 0.25,
+        "last_nonempty_row_min": 2,
+        "last_nonempty_row_max": 4,
+        "gap_under_status_row_max": 1
+      }
+    },
+    {
+      "path": "reports/golden-tui/soc-evidence/demo-cast-and-timeline.txt",
+      "type": "file",
+      "bytes": 833,
+      "mtime": "2026-09-19T22:27:42.830658+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-00-boot.txt",
+      "type": "file",
+      "bytes": 1015,
+      "mtime": "2026-09-26T20:42:13.266459+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-01-picker-open.txt",
+      "type": "file",
+      "bytes": 3966,
+      "mtime": "2026-09-26T20:36:45.334334+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-01-settings-open.txt",
+      "type": "file",
+      "bytes": 2537,
+      "mtime": "2026-09-26T20:41:17.854917+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-02-filter-dark.ansi.txt",
+      "type": "file",
+      "bytes": 28998,
+      "mtime": "2026-09-26T20:36:46.024353+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-02-filter-dark.txt",
+      "type": "file",
+      "bytes": 3896,
+      "mtime": "2026-09-26T20:36:46.023353+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-02-statusbar-enum.txt",
+      "type": "file",
+      "bytes": 3166,
+      "mtime": "2026-09-24T09:10:22.840927+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-03-boolean.ansi.txt",
+      "type": "file",
+      "bytes": 318237,
+      "mtime": "2026-09-24T09:10:24.951954+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-03-filter-cleared.txt",
+      "type": "file",
+      "bytes": 3859,
+      "mtime": "2026-09-26T20:36:46.526367+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-03-statusbar-boolean.txt",
+      "type": "file",
+      "bytes": 3381,
+      "mtime": "2026-09-24T09:10:24.949954+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-04-filter-light.txt",
+      "type": "file",
+      "bytes": 3721,
+      "mtime": "2026-09-26T20:36:47.277388+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-04-statusbar-cwdmode.txt",
+      "type": "file",
+      "bytes": 3375,
+      "mtime": "2026-09-24T09:10:26.607974+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-05-arrows.txt",
+      "type": "file",
+      "bytes": 3870,
+      "mtime": "2026-09-26T20:36:48.682427+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-05-effects-group.txt",
+      "type": "file",
+      "bytes": 3439,
+      "mtime": "2026-09-24T09:10:30.166018+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-06-closed.txt",
+      "type": "file",
+      "bytes": 1136,
+      "mtime": "2026-09-26T20:36:49.283444+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-07-final.txt",
+      "type": "file",
+      "bytes": 1125,
+      "mtime": "2026-09-24T09:10:31.853039+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-07-typing.txt",
+      "type": "file",
+      "bytes": 1135,
+      "mtime": "2026-09-26T20:36:49.764457+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/green-08-commit.txt",
+      "type": "file",
+      "bytes": 1138,
+      "mtime": "2026-09-26T20:36:52.659538+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-00-boot.txt",
+      "type": "file",
+      "bytes": 473,
+      "mtime": "2026-09-23T23:41:37.729888+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-01-picker-open.txt",
+      "type": "file",
+      "bytes": 2445,
+      "mtime": "2026-09-23T22:13:37.364199+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-01-settings-open.txt",
+      "type": "file",
+      "bytes": 1033,
+      "mtime": "2026-09-23T23:41:39.496054+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-02-filter-dark.ansi.txt",
+      "type": "file",
+      "bytes": 95620,
+      "mtime": "2026-09-23T22:13:38.065189+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-02-filter-dark.txt",
+      "type": "file",
+      "bytes": 2383,
+      "mtime": "2026-09-23T22:13:38.064189+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-02-statusbar-enum.txt",
+      "type": "file",
+      "bytes": 1390,
+      "mtime": "2026-09-23T23:41:40.647162+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-03-boolean.ansi.txt",
+      "type": "file",
+      "bytes": 192657,
+      "mtime": "2026-09-23T23:41:42.751359+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-03-filter-cleared.txt",
+      "type": "file",
+      "bytes": 2338,
+      "mtime": "2026-09-23T22:13:38.574182+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-03-statusbar-boolean.txt",
+      "type": "file",
+      "bytes": 1455,
+      "mtime": "2026-09-23T23:41:42.750359+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-04-filter-light.txt",
+      "type": "file",
+      "bytes": 1492,
+      "mtime": "2026-09-23T22:13:39.328171+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-04-statusbar-cwdmode.txt",
+      "type": "file",
+      "bytes": 1455,
+      "mtime": "2026-09-23T23:41:44.404514+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-05-arrows.txt",
+      "type": "file",
+      "bytes": 2349,
+      "mtime": "2026-09-23T22:13:40.731151+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-05-effects-group.txt",
+      "type": "file",
+      "bytes": 1501,
+      "mtime": "2026-09-23T23:41:47.956845+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-06-closed.txt",
+      "type": "file",
+      "bytes": 473,
+      "mtime": "2026-09-23T23:41:49.157956+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-07-final.txt",
+      "type": "file",
+      "bytes": 470,
+      "mtime": "2026-09-23T23:41:49.639001+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-07-typing.txt",
+      "type": "file",
+      "bytes": 470,
+      "mtime": "2026-09-23T22:13:41.813136+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/narrow-08-commit.txt",
+      "type": "file",
+      "bytes": 475,
+      "mtime": "2026-09-23T22:13:44.684096+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-00-boot.txt",
+      "type": "file",
+      "bytes": 1136,
+      "mtime": "2026-09-23T23:15:16.630855+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-01-picker-open.txt",
+      "type": "file",
+      "bytes": 3938,
+      "mtime": "2026-09-23T22:14:17.628646+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-01-settings-open.txt",
+      "type": "file",
+      "bytes": 2545,
+      "mtime": "2026-09-23T23:15:18.406894+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-02-filter-dark.ansi.txt",
+      "type": "file",
+      "bytes": 110776,
+      "mtime": "2026-09-23T22:14:18.366637+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-02-filter-dark.txt",
+      "type": "file",
+      "bytes": 3868,
+      "mtime": "2026-09-23T22:14:18.365637+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-02-statusbar-enum.txt",
+      "type": "file",
+      "bytes": 2916,
+      "mtime": "2026-09-23T23:15:19.558919+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-03-boolean.ansi.txt",
+      "type": "file",
+      "bytes": 19415,
+      "mtime": "2026-09-23T23:15:21.920971+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-03-filter-cleared.txt",
+      "type": "file",
+      "bytes": 3831,
+      "mtime": "2026-09-23T22:14:18.868630+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-03-statusbar-boolean.txt",
+      "type": "file",
+      "bytes": 2903,
+      "mtime": "2026-09-23T23:15:21.670965+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-04-filter-light.txt",
+      "type": "file",
+      "bytes": 2943,
+      "mtime": "2026-09-23T22:14:19.638620+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-04-statusbar-cwdmode.txt",
+      "type": "file",
+      "bytes": 2931,
+      "mtime": "2026-09-23T23:15:22.673987+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-05-arrows.txt",
+      "type": "file",
+      "bytes": 3842,
+      "mtime": "2026-09-23T22:14:21.050601+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-05-effects-group.txt",
+      "type": "file",
+      "bytes": 3098,
+      "mtime": "2026-09-23T23:15:26.233065+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-06-closed.txt",
+      "type": "file",
+      "bytes": 1136,
+      "mtime": "2026-09-23T23:15:27.436091+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-07-final.txt",
+      "type": "file",
+      "bytes": 1133,
+      "mtime": "2026-09-23T23:15:27.921101+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-07-typing.txt",
+      "type": "file",
+      "bytes": 1133,
+      "mtime": "2026-09-23T22:14:22.142587+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/red-08-commit.txt",
+      "type": "file",
+      "bytes": 1138,
+      "mtime": "2026-09-23T22:14:25.069548+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/settings-examples-green-narrow.txt",
+      "type": "file",
+      "bytes": 1341,
+      "mtime": "2026-09-24T09:10:17.982867+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/settings-examples-green-short.txt",
+      "type": "file",
+      "bytes": 1341,
+      "mtime": "2026-09-24T09:10:31.853039+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/settings-examples-green.txt",
+      "type": "file",
+      "bytes": 1341,
+      "mtime": "2026-09-24T09:10:04.157695+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/settings-examples-red.txt",
+      "type": "file",
+      "bytes": 1128,
+      "mtime": "2026-09-23T23:15:27.921101+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-00-boot.txt",
+      "type": "file",
+      "bytes": 1128,
+      "mtime": "2026-09-23T23:41:51.503174+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-01-picker-open.txt",
+      "type": "file",
+      "bytes": 3130,
+      "mtime": "2026-09-23T22:13:47.937050+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-01-settings-open.txt",
+      "type": "file",
+      "bytes": 2537,
+      "mtime": "2026-09-23T23:41:53.276338+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-02-filter-dark.ansi.txt",
+      "type": "file",
+      "bytes": 97709,
+      "mtime": "2026-09-23T22:13:48.634040+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-02-filter-dark.txt",
+      "type": "file",
+      "bytes": 3071,
+      "mtime": "2026-09-23T22:13:48.633040+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-02-statusbar-enum.txt",
+      "type": "file",
+      "bytes": 3166,
+      "mtime": "2026-09-23T23:41:54.429444+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-03-boolean.ansi.txt",
+      "type": "file",
+      "bytes": 342156,
+      "mtime": "2026-09-23T23:41:56.535638+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-03-filter-cleared.txt",
+      "type": "file",
+      "bytes": 3034,
+      "mtime": "2026-09-23T22:13:49.136034+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-03-statusbar-boolean.txt",
+      "type": "file",
+      "bytes": 3381,
+      "mtime": "2026-09-23T23:41:56.535638+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-04-filter-light.txt",
+      "type": "file",
+      "bytes": 2935,
+      "mtime": "2026-09-23T22:13:49.902023+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-04-statusbar-cwdmode.txt",
+      "type": "file",
+      "bytes": 3375,
+      "mtime": "2026-09-23T23:41:58.188790+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-05-arrows.txt",
+      "type": "file",
+      "bytes": 3040,
+      "mtime": "2026-09-23T22:13:51.305003+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-05-effects-group.txt",
+      "type": "file",
+      "bytes": 3439,
+      "mtime": "2026-09-23T23:42:01.746117+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-06-closed.txt",
+      "type": "file",
+      "bytes": 1128,
+      "mtime": "2026-09-23T23:42:02.949227+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-07-final.txt",
+      "type": "file",
+      "bytes": 1125,
+      "mtime": "2026-09-23T23:42:03.430271+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-07-typing.txt",
+      "type": "file",
+      "bytes": 1125,
+      "mtime": "2026-09-23T22:13:52.394988+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/short-08-commit.txt",
+      "type": "file",
+      "bytes": 1130,
+      "mtime": "2026-09-23T22:13:55.279948+00:00"
+    },
+    {
+      "path": "reports/demo-evidence/theme-preview-probe.txt",
+      "type": "file",
+      "bytes": 1000,
+      "mtime": "2026-09-24T09:10:42.659172+00:00"
+    }
+  ]
+}

@@ -1,0 +1,698 @@
+# Goal:      HB.10.2 — DSH-HUB-I18N-KEYS: хаб и пункт Language на 4 языка.
+#            Спека .claude/handoff/20261103/SPEC-I18N-4LANGS.md (TG-DSH-WAVE3,
+#            node #5). Убирает EN-хардкод настроек и RU-титулы секций, ставит
+#            пункт Language на 4 опции. Механизм — уже существующая в Settings.js
+#            щель `pick(text, descriptions) = descriptions?.[getLang()] ?? text`:
+#            - plugin.js: поле lang → 4 опции (zh/en/ru/es) с native-именами,
+#              descriptions/hintDescriptions на 4 языка, demo:'language'; схема
+#              dsh-tui.lang расширена union ['zh','en','ru','es'] (write-путь
+#              applyLang уже делает setLang + writeLangPref — live);
+#            - hubSettings.js: к КАЖДОМУ статическому title/label/hint/option.label
+#              добавлены рядом descriptions/hintDescriptions {zh,en,ru,es}
+#              (en = исходный литерал — фолбэк не ломается); 7 групп + 60 меток
+#              + 32 подсказки;
+#            - hubSections.js: RU-титулы секций → descriptions {zh,en,ru,es},
+#              title оставлен EN-литералом (fallback + /effects-прыжок целы);
+#            - SettingsExamples.js: демо `language` (4 строки — native-имя +
+#              локализованный образец, текущий выделен), зарегистрировано в
+#              HUB_EXAMPLES;
+#            - LangPicker.js: маппинг по 4 LANGS (native-имя + локализованное
+#              описание вместо тернарника zh/en).
+# Family:    HB.10
+# Status:    live
+# Files:     lib/types/dsh-adapter/plugin.js,
+#            lib/types/components/hubSettings.js, lib/types/hubSections.js,
+#            lib/types/components/SettingsExamples.js,
+#            lib/types/components/LangPicker.js
+# Marker:    DSH-HUB-I18N-KEYS
+# Evidence:  node --test tests/settings-hub.test.js → 0 fail (структура групп/
+#            полей и demo-ид сохранены — правки аддитивны). settings-поле lang
+#            несёт 4 опции + demo 'language'.
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-WAVE3-20261103, node #5)
+# Re-anchor: 2026-11-07 (TG-DSH-FOLLOWER-REGEN-20261107). Контекст-реген
+#            патча-последователя TH.05.1: патч был авторен под
+#            partial-TH.05.1 дерево (TH.05.1 тогда лежал в live только
+#            ханком 1, хунки 2-10 дропались и маскировались
+#            маркер-логикой apply-скрипта); после фикса TH.05.1 (коммит
+#            5987ceb) хунки 1 (hubSettings.js: большой регион группы
+#            Appearance со 100 старых строк — TH.05.1 добавил в него
+#            Palette-строку, регион вырос до 115) и 1 (SettingsExamples.js,
+#            импорт-блок) дропаются сырым `patch -p1` полного стека
+#            (.rej). Реген контекстов с сохранением контента: +/- строки
+#            неизменны (multiset-инвариант rc=0), обновлены только
+#            контекст-строки и @@ -заголовки хунков (hubSettings.js:
+#            @@ -85,100 → @@ -85,115); стандартная 3/3 -U3 форма (GNU
+#            patch 2.7.6 fuzz-закон: fuzz = npre-npost при пре-контексте
+#            длиннее пост-, дефолт --fuzz 2). Верификация: raw
+#            fresh-apply стека 134 = 0 failed 0 .rej; test-series-apply.sh
+#            OK; смоуки 0 fail. Live-профиль не трогался; маркеры/
+#            нумерация/PATCH-SERIES (134 записи) не менялись.
+
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -598,7 +598,8 @@
+             // No default on purpose: an unset `lang` keeps the field showing
+             // the effective language (see the section's format below) and lets
+             // cordis.yml / lang.json keep their precedence.
+-            lang: Schema.union(['zh', 'en']),
++            // dsh-overrides HB.10.2: 4 UI languages (zh/en/ru/es).
++            lang: Schema.union(['zh', 'en', 'ru', 'es']),
+             // Same no-default rule: unset keeps cordis.yml's `fullscreen`
+             // decisive; set overrides it from the next boot on.
+             fullscreen: Schema.boolean(),
+@@ -972,15 +973,35 @@
+             ],
+             fields: [
+                 {
++                    // dsh-overrides HB.10.2 (DSH-HUB-I18N-KEYS): 4 UI languages (zh/en/ru/es). The
++                    // row renders through the settings select; the labels use the
++                    // native language names, descriptions localize per language.
++                    // Write path: the settings service persists `lang` and the
++                    // applyLang watch below mirrors it to lang.json (setLang +
++                    // writeLangPref), live for the whole interface.
+                     path: ['lang'],
+                     label: 'Language',
+-                    descriptions: { zh: '界面语言' },
+-                    hint: 'UI language for the whole interface — applies immediately and is saved.',
+-                    hintDescriptions: { zh: '整个界面的显示语言——立即生效并保存。' },
++                    descriptions: {
++                        zh: '界面语言',
++                        en: 'UI language',
++                        ru: 'Язык интерфейса',
++                        es: 'Idioma de la interfaz',
++                    },
++                    demo: 'language',
++                    demoLines: 1,
++                    hint: 'UI language for the whole interface (zh / en / ru / es) — applies immediately and is saved.',
++                    hintDescriptions: {
++                        zh: '整个界面的显示语言（zh / en / ru / es）——立即生效并保存。',
++                        en: 'UI language for the whole interface (zh / en / ru / es) — applies immediately and is saved.',
++                        ru: 'Язык всего интерфейса (zh / en / ru / es) — применяется сразу и сохраняется.',
++                        es: 'Idioma de toda la interfaz (zh / en / ru / es): se aplica al instante y se guarda.',
++                    },
+                     kind: 'select',
+                     options: [
+-                        { value: 'zh', label: '中文', descriptions: { zh: '中文' } },
+-                        { value: 'en', label: 'English', descriptions: { zh: '英文' } },
++                        { value: 'zh', label: '中文', descriptions: { zh: '中文', en: 'Chinese', ru: 'Китайский', es: 'Chino' } },
++                        { value: 'en', label: 'English', descriptions: { zh: '英文', en: 'English', ru: 'Английский', es: 'Inglés' } },
++                        { value: 'ru', label: 'Русский', descriptions: { zh: '俄语', en: 'Russian', ru: 'Русский', es: 'Ruso' } },
++                        { value: 'es', label: 'Español', descriptions: { zh: '西班牙语', en: 'Spanish', ru: 'Испанский', es: 'Español' } },
+                     ],
+                     format(value) {
+                         // Unset in settings.yaml: show the effective UI language
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -85,115 +85,115 @@
+ export function hubSettingsSectionParts() {
+     return {
+         groups: [
+-            { id: 'hub-appearance', title: 'Appearance' },
+-            { id: 'hub-effects', title: 'Effects' },
+-            { id: 'hub-theme', title: 'Theme' },
+-            { id: 'hub-border', title: 'Input border' },
+-            { id: 'hub-spinner', title: 'Spinners' },
+-            { id: 'hub-progress', title: 'Progress' },
+-            { id: 'hub-lazy', title: 'MCP & Tools' },
++            { id: 'hub-appearance', title: 'Appearance', descriptions: { zh: '外观', en: 'Appearance', ru: 'Внешний вид', es: 'Apariencia' } },
++            { id: 'hub-effects', title: 'Effects', descriptions: { zh: '效果', en: 'Effects', ru: 'Эффекты', es: 'Efectos' } },
++            { id: 'hub-theme', title: 'Theme', descriptions: { zh: '主题', en: 'Theme', ru: 'Тема', es: 'Tema' } },
++            { id: 'hub-border', title: 'Input border', descriptions: { zh: '输入框边框', en: 'Input border', ru: 'Рамка ввода', es: 'Borde de entrada' } },
++            { id: 'hub-spinner', title: 'Spinners', descriptions: { zh: '加载动画', en: 'Spinners', ru: 'Спиннеры', es: 'Spinners' } },
++            { id: 'hub-progress', title: 'Progress', descriptions: { zh: '进度', en: 'Progress', ru: 'Прогресс', es: 'Progreso' } },
++            { id: 'hub-lazy', title: 'MCP & Tools', descriptions: { zh: 'MCP 与工具', en: 'MCP & Tools', ru: 'MCP и инструменты', es: 'MCP y herramientas' } },
+         ],
+         fields: [
+             // ── Оформление ──
+             {
+                 path: ['appearance', 'powerline'],
+-                label: 'Powerline row',
++                label: 'Powerline row', descriptions: { zh: 'Powerline 行', en: 'Powerline row', ru: 'Строка powerline', es: 'Fila powerline' },
+                 kind: 'select',
+                 group: 'hub-appearance',
+                 demo: 'powerline',
+                 demoLines: 3,
+                 options: [
+-                    { value: 'full', label: 'full (filled segments)' },
+-                    { value: 'plain', label: 'plain (❯ separators)' },
+-                    { value: 'off', label: 'off (stock row)' },
++                    { value: 'full', label: 'full \(filled segments\)', descriptions: { zh: '完整（填充段）', en: 'full (filled segments)', ru: 'полный (залитые сегменты)', es: 'completo (segmentos rellenos)' } },
++                    { value: 'plain', label: 'plain \(❯ separators\)', descriptions: { zh: '简洁（❯ 分隔符）', en: 'plain (❯ separators)', ru: 'простой (разделители ❯)', es: 'simple (separadores ❯)' } },
++                    { value: 'off', label: 'off \(stock row\)', descriptions: { zh: '关闭（原生行）', en: 'off (stock row)', ru: 'выкл (штатная строка)', es: 'apagado (fila estándar)' } },
+                 ],
+-                hint: 'powerlevel/fish-style status row: filled segments [✦ model][path][⎇ branch][⚡ ctx][timer] + a dimmed tail. off — the plain field row.',
++                hint: 'powerlevel/fish-style status row: filled segments \[✦ model\]\[path\]\[⎇ branch\]\[⚡ ctx\]\[timer\] \+ a dimmed tail\. off — the plain field row\.', hintDescriptions: { zh: 'powerlevel/fish 风格状态行：填充段 [✦ model][path][⎇ branch][⚡ ctx][timer] + 一段暗淡尾部。off — 使用纯字段行。', en: 'powerlevel/fish-style status row: filled segments [✦ model][path][⎇ branch][⚡ ctx][timer] + a dimmed tail. off — the plain field row.', ru: 'статус-строка в стиле powerlevel/fish: залитые сегменты [✦ model][path][⎇ branch][⚡ ctx][timer] + приглушённый хвост. off — обычная строка полей.', es: 'fila de estado estilo powerlevel/fish: segmentos rellenos [✦ model][path][⎇ branch][⚡ ctx][timer] + una cola atenuada. off — la fila de campos simple.' },
+             },
+             {
+                 path: ['appearance', 'background'],
+-                label: 'App background',
++                label: 'App background', descriptions: { zh: '应用背景', en: 'App background', ru: 'Фон приложения', es: 'Fondo de la app' },
+                 kind: 'text',
+                 group: 'hub-appearance',
+                 demo: 'background',
+                 demoLines: 2,
+                 parse: parseThemeColor,
+-                hint: 'Background color of the whole TUI (#rrggbb / rgb() / ansi256()); empty — the theme background (appBackground). Applied live.',
++                hint: 'Background color of the whole TUI \(#rrggbb / rgb\(\) / ansi256\(\)\); empty — the theme background \(appBackground\)\. Applied live\.', hintDescriptions: { zh: '整个 TUI 的背景色（#rrggbb / rgb() / ansi256()）；留空 — 使用主题背景（appBackground）。实时生效。', en: 'Background color of the whole TUI (#rrggbb / rgb() / ansi256()); empty — the theme background (appBackground). Applied live.', ru: 'Цвет фона всего TUI (#rrggbb / rgb() / ansi256()); пусто — фон темы (appBackground). Применяется сразу.', es: 'Color de fondo de todo el TUI (#rrggbb / rgb() / ansi256()); vacío — el fondo del tema (appBackground). Se aplica en vivo.' },
+             },
+             {
+                 path: ['appearance', 'animations'],
+-                label: 'Animation mode',
++                label: 'Animation mode', descriptions: { zh: '动画模式', en: 'Animation mode', ru: 'Режим анимации', es: 'Modo de animación' },
+                 kind: 'select',
+                 group: 'hub-appearance',
+                 demo: 'animations',
+                 demoLines: 3,
+                 options: [
+-                    { value: 'full', label: 'full (all effects on)' },
+-                    { value: 'custom', label: 'custom (per effect)' },
+-                    { value: 'off', label: 'off (static)' },
++                    { value: 'full', label: 'full \(all effects on\)', descriptions: { zh: '完整（全部特效开启）', en: 'full (all effects on)', ru: 'полный (все эффекты вкл)', es: 'completo (todos los efectos)' } },
++                    { value: 'custom', label: 'custom \(per effect\)', descriptions: { zh: '自定义（逐效果）', en: 'custom (per effect)', ru: 'свой (по эффекту)', es: 'personalizado (por efecto)' } },
++                    { value: 'off', label: 'off \(static\)', descriptions: { zh: '关闭（静态）', en: 'off (static)', ru: 'выкл (статично)', es: 'apagado (estático)' } },
+                 ],
+-                hint: 'The LIVE42-wave gate: full — everything on (except opt-in sparklines), custom — each Effects toggle decides, off — fully static. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION takes precedence.',
++                hint: 'The LIVE42-wave gate: full — everything on \(except opt-in sparklines\), custom — each Effects toggle decides, off — fully static\. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION takes precedence\.', hintDescriptions: { zh: 'LIVE42-wave 开关：full — 全部开启（可选迷你图除外），custom — 每个效果开关各自决定，off — 完全静态。环境变量 DSH_TUI_ANIMATIONS/REDUCED_MOTION 优先。', en: 'The LIVE42-wave gate: full — everything on (except opt-in sparklines), custom — each Effects toggle decides, off — fully static. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION takes precedence.', ru: 'Гейт LIVE42-wave: full — всё включено (кроме opt-in спарклайнов), custom — решает каждый тумблер Effects, off — полностью статично. Env DSH_TUI_ANIMATIONS/REDUCED_MOTION имеет приоритет.', es: 'Compuerta LIVE42-wave: full — todo activado (salvo los sparklines opcionales), custom — decide cada interruptor de Effects, off — totalmente estático. La variable DSH_TUI_ANIMATIONS/REDUCED_MOTION tiene prioridad.' },
+             },
+             // DSH-P75-SATURATION-OPTION: palette saturation control (TH.05.1).
+             {
+                 path: ['appearance', 'saturation'],
+                 label: 'Palette',
+                 kind: 'select',
+                 group: 'hub-appearance',
+                 demo: 'saturation',
+                 demoLines: 3,
+                 options: [
+                     { value: 'muted', label: 'Muted (softened)' },
+                     { value: 'moderate', label: 'Moderate (default)' },
+                     { value: 'vivid', label: 'Vivid (intensified)' },
+                 ],
+                 hint: 'Color saturation — muted softens, vivid intensifies. Applied live across the whole palette.',
+             },
+             // dsh-overrides 93 (TH.06.1): card/block fill — off by default so
+             // subagent cards, code blocks and tool output sit on the app
+             // background; opacity mixes the theme tint over it when on.
+             {
+                 path: ['appearance', 'cardFill'],
+-                label: 'Block fill',
++                label: 'Block fill', descriptions: { zh: '块填充', en: 'Block fill', ru: 'Заливка блоков', es: 'Relleno de bloques' },
+                 kind: 'boolean',
+                 group: 'hub-appearance',
+                 demo: 'cardFill',
+                 demoLines: 2,
+                 format: value => String(value === true),
+-                hint: 'Fill subagent cards, code blocks and tool output with the theme tint. Off by default — the transcript stays on the app background. Applied live.',
++                hint: 'Fill subagent cards, code blocks and tool output with the theme tint\. Off by default — the transcript stays on the app background\. Applied live\.', hintDescriptions: { zh: '用主题色调填充子代理卡片、代码块和工具输出。默认关闭 — 记录保持应用背景。实时生效。', en: 'Fill subagent cards, code blocks and tool output with the theme tint. Off by default — the transcript stays on the app background. Applied live.', ru: 'Заливать карточки субагентов, блоки кода и вывод инструментов оттенком темы. По умолчанию off — транскрипт остаётся на фоне приложения. Применяется сразу.', es: 'Rellena las tarjetas de subagentes, los bloques de código y la salida de herramientas con el tinte del tema. Apagado por defecto — el transcript permanece sobre el fondo de la app. Se aplica en vivo.' },
+             },
+             {
+                 path: ['appearance', 'cardFillOpacity'],
+-                label: 'Fill opacity',
++                label: 'Fill opacity', descriptions: { zh: '填充不透明度', en: 'Fill opacity', ru: 'Непрозрачность заливки', es: 'Opacidad del relleno' },
+                 kind: 'number',
+                 group: 'hub-appearance',
+                 demo: 'cardFillOpacity',
+                 demoLines: 1,
+                 format: value => String(typeof value === 'number' ? value : 0),
+                 parse: parseCardFillOpacity,
+-                hint: 'How strongly the block fill tints over the app background, 0–100 (10-step). 0 — no fill. Applied live.',
++                hint: 'How strongly the block fill tints over the app background, 0–100 \(10-step\)\. 0 — no fill\. Applied live\.', hintDescriptions: { zh: '块填充覆盖应用背景的强度，0–100（步长 10）。0 — 无填充。实时生效。', en: 'How strongly the block fill tints over the app background, 0–100 (10-step). 0 — no fill. Applied live.', ru: 'Насколько сильно заливка блоков перекрывает фон приложения, 0–100 (шаг 10). 0 — без заливки. Применяется сразу.', es: 'Con qué intensidad el relleno de bloques cubre el fondo de la app, 0–100 (paso 10). 0 — sin relleno. Se aplica en vivo.' },
+             },
+             // ── Тема ──
+             {
+                 path: ['hub', 'theme'],
+-                label: 'Theme',
++                label: 'Theme', descriptions: { zh: '主题', en: 'Theme', ru: 'Тема', es: 'Tema' },
+                 kind: 'custom',
+                 group: 'hub-theme',
+                 // dsh-overrides 72: dynamic getter (see hubThemeDemoLines) —
+                 // the demo zone follows the terminal height, and so must the
+                 // windowing line count that reserves room for it.
+                 custom: { type: 'theme', get demoLines() { return hubThemeDemoLines; } },
+-                hint: '←/→ — live preview (the palette applies immediately, no write), enter — commit (the same chain as /theme: live + persist to theme.json). Focus leaves without enter — reverts to the committed theme.',
++                hint: '←/→ — live preview \(the palette applies immediately, no write\), enter — commit \(the same chain as /theme: live \+ persist to theme\.json\)\. Focus leaves without enter — reverts to the committed theme\.', hintDescriptions: { zh: '←/→ — 实时预览（调色板立即生效，不写入），enter — 提交（与 /theme 相同的链路：实时 + 持久化到 theme.json）。未按 enter 就离开焦点 — 还原为已提交的主题。', en: '←/→ — live preview (the palette applies immediately, no write), enter — commit (the same chain as /theme: live + persist to theme.json). Focus leaves without enter — reverts to the committed theme.', ru: '←/→ — живой предпросмотр (палитра применяется сразу, без записи), enter — зафиксировать (та же цепочка, что /theme: сразу + запись в theme.json). Уход фокуса без enter — откат к зафиксированной теме.', es: '←/→ — vista previa en vivo (la paleta se aplica de inmediato, sin escribir), enter — confirmar (misma cadena que /theme: en vivo + persistir en theme.json). Salir del foco sin enter — revierte al tema confirmado.' },
+             },
+             // ── Рамка ──
+             {
+                 path: ['appearance', 'inputBorder'],
+-                label: 'Input border color',
++                label: 'Input border color', descriptions: { zh: '输入框边框颜色', en: 'Input border color', ru: 'Цвет рамки ввода', es: 'Color del borde de entrada' },
+                 kind: 'text',
+                 group: 'hub-border',
+                 demo: 'inputBorder',
+                 demoLines: 2,
+                 parse: parseThemeColor,
+-                hint: 'Accent color of the input field border (#rrggbb / rgb() / ansi256()); empty — the theme key promptBorder. Validated by the customTheme forms; applied live.',
++                hint: 'Accent color of the input field border \(#rrggbb / rgb\(\) / ansi256\(\)\); empty — the theme key promptBorder\. Validated by the customTheme forms; applied live\.', hintDescriptions: { zh: '输入框边框的强调色（#rrggbb / rgb() / ansi256()）；留空 — 使用主题键 promptBorder。由 customTheme 表单校验；实时生效。', en: 'Accent color of the input field border (#rrggbb / rgb() / ansi256()); empty — the theme key promptBorder. Validated by the customTheme forms; applied live.', ru: 'Акцентный цвет рамки поля ввода (#rrggbb / rgb() / ansi256()); пусто — ключ темы promptBorder. Проверяется формами customTheme; применяется сразу.', es: 'Color de acento del borde del campo de entrada (#rrggbb / rgb() / ansi256()); vacío — la clave de tema promptBorder. Validado por los formularios customTheme; se aplica en vivo.' },
+             },
+             // dsh-overrides 99 (PI.08.1): the input frame STYLE — one row per
+             // style, each with a drawn preview box (painted in the live theme
+@@ -191,32 +191,32 @@
+                 kind: 'custom',
+                 group: 'hub-border',
+                 custom: { type: 'inputborder-style', styleId, demoLines: 3 },
+-                hint: 'Input field frame style (glyph set). Enter — apply + persist (appearance.inputBorderStyle, live, no restart). Color always follows the theme border.',
++                hint: 'Input field frame style \(glyph set\)\. Enter — apply \+ persist \(appearance\.inputBorderStyle, live, no restart\)\. Color always follows the theme border\.', hintDescriptions: { zh: '输入框边框样式（字形集）。enter — 应用 + 持久化（appearance.inputBorderStyle，实时，无需重启）。颜色始终跟随主题边框。', en: 'Input field frame style (glyph set). Enter — apply + persist (appearance.inputBorderStyle, live, no restart). Color always follows the theme border.', ru: 'Стиль рамки поля ввода (набор глифов). enter — применить + записать (appearance.inputBorderStyle, сразу, без перезапуска). Цвет всегда следует за рамкой темы.', es: 'Estilo del marco del campo de entrada (conjunto de glifos). enter — aplicar + persistir (appearance.inputBorderStyle, en vivo, sin reinicio). El color siempre sigue al borde del tema.' },
+             })),
+             // ── Спиннеры ──
+             {
+                 path: ['spinner', 'main'],
+-                label: 'Spinner: main',
++                label: 'Spinner: main', descriptions: { zh: 'Spinner：主', en: 'Spinner: main', ru: 'Спиннер: основной', es: 'Spinner: principal' },
+                 kind: 'custom',
+                 group: 'hub-spinner',
+                 custom: { type: 'spinner', place: 'main', demoLines: 1 },
+-                hint: 'Main spinner style (the patch-43 catalog, 58 styles). ←/→ — page through with a live demo, enter — commit (settings.yaml dsh-tui.spinner.main, applied live via channel.setSpinnerPrefs).',
++                hint: 'Main spinner style \(the patch-43 catalog, 58 styles\)\. ←/→ — page through with a live demo, enter — commit \(settings\.yaml dsh-tui\.spinner\.main, applied live via channel\.setSpinnerPrefs\)\.', hintDescriptions: { zh: '主 spinner 样式（patch-43 目录，58 种样式）。←/→ — 带实时演示逐页浏览，enter — 提交（settings.yaml dsh-tui.spinner.main，通过 channel.setSpinnerPrefs 实时生效）。', en: 'Main spinner style (the patch-43 catalog, 58 styles). ←/→ — page through with a live demo, enter — commit (settings.yaml dsh-tui.spinner.main, applied live via channel.setSpinnerPrefs).', ru: 'Стиль основного спиннера (каталог patch-43, 58 стилей). ←/→ — листать с живым демо, enter — зафиксировать (settings.yaml dsh-tui.spinner.main, применяется сразу через channel.setSpinnerPrefs).', es: 'Estilo del spinner principal (catálogo patch-43, 58 estilos). ←/→ — pasar páginas con demo en vivo, enter — confirmar (settings.yaml dsh-tui.spinner.main, aplicado en vivo vía channel.setSpinnerPrefs).' },
+             },
+             {
+                 path: ['spinner', 'subagent'],
+-                label: 'Spinner: subagent rows',
++                label: 'Spinner: subagent rows', descriptions: { zh: 'Spinner：子代理行', en: 'Spinner: subagent rows', ru: 'Спиннер: строки субагентов', es: 'Spinner: filas de subagentes' },
+                 kind: 'custom',
+                 group: 'hub-spinner',
+                 custom: { type: 'spinner', place: 'subagent', demoLines: 1 },
+-                hint: 'Spinner style in subagent rows (AgentView). ←/→ + enter — same as the main one.',
++                hint: 'Spinner style in subagent rows \(AgentView\)\. ←/→ \+ enter — same as the main one\.', hintDescriptions: { zh: '子代理行（AgentView）中的 spinner 样式。←/→ + enter — 同主 spinner。', en: 'Spinner style in subagent rows (AgentView). ←/→ + enter — same as the main one.', ru: 'Стиль спиннера в строках субагентов (AgentView). ←/→ + enter — то же, что у основного.', es: 'Estilo del spinner en las filas de subagentes (AgentView). ←/→ + enter — igual que el principal.' },
+             },
+             {
+                 path: ['spinner', 'toolCard'],
+-                label: 'Spinner: tool cards',
++                label: 'Spinner: tool cards', descriptions: { zh: 'Spinner：工具卡片', en: 'Spinner: tool cards', ru: 'Спиннер: карточки инструментов', es: 'Spinner: tarjetas de herramientas' },
+                 kind: 'custom',
+                 group: 'hub-spinner',
+                 custom: { type: 'spinner', place: 'toolCard', demoLines: 1 },
+-                hint: 'Tool-card loader style (ToolUseLoader). ←/→ + enter — same as the main one.',
++                hint: 'Tool-card loader style \(ToolUseLoader\)\. ←/→ \+ enter — same as the main one\.', hintDescriptions: { zh: '工具卡片加载器样式（ToolUseLoader）。←/→ + enter — 同主 spinner。', en: 'Tool-card loader style (ToolUseLoader). ←/→ + enter — same as the main one.', ru: 'Стиль загрузчика карточек инструментов (ToolUseLoader). ←/→ + enter — то же, что у основного.', es: 'Estilo del cargador de tarjetas de herramientas (ToolUseLoader). ←/→ + enter — igual que el principal.' },
+             },
+             // ── Эффекты ──
+             ...EFFECT_GROUP_KEYS().map(key => effectField(key, 'hub-effects')),
+@@ -228,43 +228,43 @@
+             // keys); StatusLine consumes it live (minimumMetricPref).
+             {
+                 path: ['hub', 'minimumMetric'],
+-                label: 'Minimum metric',
++                label: 'Minimum metric', descriptions: { zh: '最小指标', en: 'Minimum metric', ru: 'Минимальная метрика', es: 'Métrica mínima' },
+                 kind: 'custom',
+                 group: 'hub-effects',
+                 custom: { type: 'minimumMetric', demoLines: 2 },
+-                hint: 'Invariant-8 minimum (canon §1.8): which context metric keeps its status-row slot on narrow widths (w>=40) when fields drop — ⚡ ctx (compact rung: ⚡ 41%) or comp (tokens left to auto-compact). Enter/space switches; applies live; persists to ~/.dsh-tui/effects.json.',
++                hint: 'Invariant-8 minimum \(canon §1\.8\): which context metric keeps its status-row slot on narrow widths \(w>=40\) when fields drop — ⚡ ctx \(compact rung: ⚡ 41%\) or comp \(tokens left to auto-compact\)\. Enter/space switches; applies live; persists to ~/\.dsh-tui/effects\.json\.', hintDescriptions: { zh: '不变式-8 最小值（canon §1.8）：在窄宽度（w>=40）字段被丢弃时，哪个上下文指标保留其状态行槽位 — ⚡ ctx（紧凑档：⚡ 41%）或 comp（距自动压缩剩余 token）。enter/space 切换；实时生效；持久化到 ~/.dsh-tui/effects.json。', en: 'Invariant-8 minimum (canon §1.8): which context metric keeps its status-row slot on narrow widths (w>=40) when fields drop — ⚡ ctx (compact rung: ⚡ 41%) or comp (tokens left to auto-compact). Enter/space switches; applies live; persists to ~/.dsh-tui/effects.json.', ru: 'Минимум инварианта-8 (canon §1.8): какая метрика контекста сохраняет слот в статус-строке на узких ширинах (w>=40), когда поля отбрасываются — ⚡ ctx (компактный уровень: ⚡ 41%) или comp (токенов до авто-сжатия). enter/space переключает; применяется сразу; пишется в ~/.dsh-tui/effects.json.', es: 'Mínimo del invariante-8 (canon §1.8): qué métrica de contexto conserva su hueco en la fila de estado en anchos estrechos (w>=40) cuando se descartan campos — ⚡ ctx (nivel compacto: ⚡ 41%) o comp (tokens hasta el auto-compactado). enter/space alterna; se aplica en vivo; persiste en ~/.dsh-tui/effects.json.' },
+             },
+             // ── Статус-ряд (нативная группа status-bar) ──
+             {
+                 path: ['statusBar', 'ctxBarMode'],
+-                label: 'ctx-bar mode',
++                label: 'ctx-bar mode', descriptions: { zh: 'ctx-bar 模式', en: 'ctx-bar mode', ru: 'режим ctx-bar', es: 'modo ctx-bar' },
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'ctxBarMode',
+                 demoLines: 3,
+                 options: [
+-                    { value: 'full', label: 'full (6 cells)' },
+-                    { value: 'narrow', label: 'narrow (3 cells)' },
+-                    { value: 'percent-only', label: 'percent-only (no bar)' },
++                    { value: 'full', label: 'full \(6 cells\)', descriptions: { zh: '完整（6 格）', en: 'full (6 cells)', ru: 'полный (6 ячеек)', es: 'completo (6 celdas)' } },
++                    { value: 'narrow', label: 'narrow \(3 cells\)', descriptions: { zh: '窄（3 格）', en: 'narrow (3 cells)', ru: 'узкий (3 ячейки)', es: 'estrecho (3 celdas)' } },
++                    { value: 'percent-only', label: 'percent-only \(no bar\)', descriptions: { zh: '仅百分比（无条）', en: 'percent-only (no bar)', ru: 'только процент (без полосы)', es: 'solo porcentaje (sin barra)' } },
+                 ],
+-                hint: 'Shape of the context ⚡ segment in the powerline row (key statusBar.ctxBarMode — before patch 46 the hub wrote a dead appearance.ctxBarMode).',
++                hint: 'Shape of the context ⚡ segment in the powerline row \(key statusBar\.ctxBarMode — before patch 46 the hub wrote a dead appearance\.ctxBarMode\)\.', hintDescriptions: { zh: 'powerline 行中上下文 ⚡ 段的形状（键 statusBar.ctxBarMode — patch 46 之前 hub 写入的是无效的 appearance.ctxBarMode）。', en: 'Shape of the context ⚡ segment in the powerline row (key statusBar.ctxBarMode — before patch 46 the hub wrote a dead appearance.ctxBarMode).', ru: 'Форма сегмента ⚡ контекста в строке powerline (ключ statusBar.ctxBarMode — до патча 46 хаб писал мёртвый appearance.ctxBarMode).', es: 'Forma del segmento ⚡ de contexto en la fila powerline (clave statusBar.ctxBarMode — antes del patch 46 el hub escribía un appearance.ctxBarMode muerto).' },
+             },
+             {
+                 path: ['appearance', 'cwdMode'],
+-                label: 'Status row path',
++                label: 'Status row path', descriptions: { zh: '状态行路径', en: 'Status row path', ru: 'Путь в статус-строке', es: 'Ruta en la fila de estado' },
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'cwdMode',
+                 demoLines: 2,
+                 options: [
+-                    { value: 'full', label: 'full (full path)' },
+-                    { value: 'compact', label: 'compact (last segment)' },
++                    { value: 'full', label: 'full \(full path\)', descriptions: { zh: '完整（完整路径）', en: 'full (full path)', ru: 'полный (полный путь)', es: 'completo (ruta completa)' } },
++                    { value: 'compact', label: 'compact \(last segment\)', descriptions: { zh: '紧凑（末段）', en: 'compact (last segment)', ru: 'компактный (последний сегмент)', es: 'compacto (último segmento)' } },
+                 ],
+-                hint: 'Shape of the path in the cwd segment/field. NOT statusBar.compact (that one kills the powerline row entirely).',
++                hint: 'Shape of the path in the cwd segment/field\. NOT statusBar\.compact \(that one kills the powerline row entirely\)\.', hintDescriptions: { zh: 'cwd 段/字段中路径的形状。不是 statusBar.compact（那个会完全移除 powerline 行）。', en: 'Shape of the path in the cwd segment/field. NOT statusBar.compact (that one kills the powerline row entirely).', ru: 'Форма пути в сегменте/поле cwd. НЕ statusBar.compact (тот полностью убирает строку powerline).', es: 'Forma de la ruta en el segmento/campo cwd. NO es statusBar.compact (ese elimina por completo la fila powerline).' },
+             },
+             {
+                 path: ['hub', 'effect', 'sparkTps'],
+-                label: 'sparkTps (t/s sparkline)',
++                label: 'sparkTps \(t/s sparkline\)', descriptions: { zh: 'sparkTps（t/s 迷你图）', en: 'sparkTps (t/s sparkline)', ru: 'sparkTps (спарклайн t/s)', es: 'sparkTps (sparkline t/s)' },
+                 kind: 'custom',
+                 group: 'status-bar',
+                 custom: { type: 'effect', key: 'sparkTps', demoLines: 2 },
+@@ -272,7 +272,7 @@
+             },
+             {
+                 path: ['hub', 'effect', 'sparkCache'],
+-                label: 'sparkCache (cache sparkline)',
++                label: 'sparkCache \(cache sparkline\)', descriptions: { zh: 'sparkCache（缓存迷你图）', en: 'sparkCache (cache sparkline)', ru: 'sparkCache (спарклайн кэша)', es: 'sparkCache (sparkline de caché)' },
+                 kind: 'custom',
+                 group: 'status-bar',
+                 custom: { type: 'effect', key: 'sparkCache', demoLines: 2 },
+@@ -282,63 +282,63 @@
+             // in the native status-bar group (with live demos).
+             {
+                 path: ['statusBar', 'timer'],
+-                label: 'Turn timer (segment)',
++                label: 'Turn timer \(segment\)', descriptions: { zh: '回合计时器（分段）', en: 'Turn timer (segment)', ru: 'Таймер хода (сегмент)', es: 'Temporizador de turno (segmento)' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'timer',
+                 demoLines: 2,
+-                hint: 'The [⏱ turn time] segment in the powerline row — mounted only while a turn is running (patch 29). Turning it off removes the segment and leaves the rest untouched.',
++                hint: 'The \[⏱ turn time\] segment in the powerline row — mounted only while a turn is running \(patch 29\)\. Turning it off removes the segment and leaves the rest untouched\.', hintDescriptions: { zh: 'powerline 行中的 [⏱ turn time] 段 — 仅在回合运行时挂载（patch 29）。关闭它会移除该段，其余不受影响。', en: 'The [⏱ turn time] segment in the powerline row — mounted only while a turn is running (patch 29). Turning it off removes the segment and leaves the rest untouched.', ru: 'Сегмент [⏱ turn time] в строке powerline — монтируется только во время выполнения хода (patch 29). Выключение убирает сегмент, остальное не трогает.', es: 'El segmento [⏱ turn time] en la fila powerline — montado solo mientras se ejecuta un turno (patch 29). Apagarlo lo elimina y deja el resto intacto.' },
+             },
+             {
+                 path: ['appearance', 'sparkWidth'],
+-                label: 'Sparkline width',
++                label: 'Sparkline width', descriptions: { zh: '迷你图宽度', en: 'Sparkline width', ru: 'Ширина спарклайна', es: 'Ancho del sparkline' },
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'sparkWidth',
+                 demoLines: 4,
+                 options: [
+-                    { value: '8', label: '8 cells' },
+-                    { value: '16', label: '16 cells (default)' },
+-                    { value: '24', label: '24 cells' },
+-                    { value: '32', label: '32 cells' },
++                    { value: '8', label: '8 cells', descriptions: { zh: '8 格', en: '8 cells', ru: '8 ячеек', es: '8 celdas' } },
++                    { value: '16', label: '16 cells \(default\)', descriptions: { zh: '16 格（默认）', en: '16 cells (default)', ru: '16 ячеек (по умолчанию)', es: '16 celdas (predeterminado)' } },
++                    { value: '24', label: '24 cells', descriptions: { zh: '24 格', en: '24 cells', ru: '24 ячейки', es: '24 celdas' } },
++                    { value: '32', label: '32 cells', descriptions: { zh: '32 格', en: '32 cells', ru: '32 ячейки', es: '32 celdas' } },
+                 ],
+-                hint: 'Width of the braille sparkline charts (in cells). Applied live.',
++                hint: 'Width of the braille sparkline charts \(in cells\)\. Applied live\.', hintDescriptions: { zh: '盲文迷你图表的宽度（以格计）。实时生效。', en: 'Width of the braille sparkline charts (in cells). Applied live.', ru: 'Ширина брайлевских спарклайн-графиков (в ячейках). Применяется сразу.', es: 'Ancho de los gráficos sparkline en braille (en celdas). Se aplica en vivo.' },
+             },
+             {
+                 path: ['statusBar', 'spending'],
+-                label: 'mini-key-switcher spending',
++                label: 'mini-key-switcher spending', descriptions: { zh: 'mini-key-switcher 花费', en: 'mini-key-switcher spending', ru: 'расходы mini-key-switcher', es: 'gasto mini-key-switcher' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'spending',
+                 demoLines: 2,
+-                hint: 'The ⇄ field ($ per 24h by application + a request counter) in the left status group (patch 17). Hidden while there is no traffic.',
++                hint: 'The ⇄ field \(\$ per 24h by application \+ a request counter\) in the left status group \(patch 17\)\. Hidden while there is no traffic\.', hintDescriptions: { zh: '左侧状态组中的 ⇄ 字段（按应用统计的 $ /24h + 请求计数器）（patch 17）。无流量时隐藏。', en: 'The ⇄ field ($ per 24h by application + a request counter) in the left status group (patch 17). Hidden while there is no traffic.', ru: 'Поле ⇄ ($ за 24ч по приложению + счётчик запросов) в левой статус-группе (patch 17). Скрыто, когда нет трафика.', es: 'El campo ⇄ ($ por 24h por aplicación + un contador de solicitudes) en el grupo de estado izquierdo (patch 17). Oculto cuando no hay tráfico.' },
+             },
+             {
+                 path: ['statusBar', 'realModel'],
+-                label: 'mks actual model',
++                label: 'mks actual model', descriptions: { zh: 'mks 实际模型', en: 'mks actual model', ru: 'mks фактическая модель', es: 'mks modelo real' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'realModel',
+                 demoLines: 2,
+-                hint: 'Substitutes the "requested → actual" model when mini-key-switcher routed to a different one (patch 17; before patch 47 the key existed with no consumer).',
++                hint: 'Substitutes the "requested → actual" model when mini-key-switcher routed to a different one \(patch 17; before patch 47 the key existed with no consumer\)\.', hintDescriptions: { zh: '当 mini-key-switcher 路由到不同模型时，替换 "requested → actual" 模型显示（patch 17；patch 47 之前该键存在但没有消费者）。', en: 'Substitutes the "requested → actual" model when mini-key-switcher routed to a different one (patch 17; before patch 47 the key existed with no consumer).', ru: 'Подставляет модель "requested → actual", когда mini-key-switcher направил на другую (patch 17; до патча 47 ключ был без потребителя).', es: 'Sustituye el modelo "requested → actual" cuando mini-key-switcher enrutó a otro (patch 17; antes del patch 47 la clave existía sin consumidor).' },
+             },
+             {
+                 path: ['statusBar', 'compactProgress'],
+-                label: 'Auto-compact progress',
++                label: 'Auto-compact progress', descriptions: { zh: '自动压缩进度', en: 'Auto-compact progress', ru: 'Прогресс авто-сжатия', es: 'Progreso de auto-compactado' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'compactProgress',
+                 demoLines: 2,
+-                hint: 'The "⇣ N tokens to threshold + %" field with color escalation near the threshold (patch 17).',
++                hint: 'The "⇣ N tokens to threshold \+ %" field with color escalation near the threshold \(patch 17\)\.', hintDescriptions: { zh: '"⇣ N tokens to threshold + %" 字段，接近阈值时颜色升级（patch 17）。', en: 'The "⇣ N tokens to threshold + %" field with color escalation near the threshold (patch 17).', ru: 'Поле "⇣ N tokens to threshold + %" с эскалацией цвета у порога (patch 17).', es: 'El campo "⇣ N tokens to threshold + %" con escalado de color cerca del umbral (patch 17).' },
+             },
+             {
+                 path: ['statusBar', 'compactThresholdRatio'],
+-                label: 'Compact threshold (window fraction)',
++                label: 'Compact threshold \(window fraction\)', descriptions: { zh: '压缩阈值（窗口比例）', en: 'Compact threshold (window fraction)', ru: 'Порог сжатия (доля окна)', es: 'Umbral de compactado (fracción de ventana)' },
+                 kind: 'number',
+                 group: 'status-bar',
+                 demo: 'compactThresholdRatio',
+                 demoLines: 1,
+-                hint: 'Fraction of the context window (0…1) the auto-compact threshold is computed from in the progress field. Default 0.8.',
++                hint: 'Fraction of the context window \(0…1\) the auto-compact threshold is computed from in the progress field\. Default 0\.8\.', hintDescriptions: { zh: '进度字段中计算自动压缩阈值的上下文窗口比例（0…1）。默认 0.8。', en: 'Fraction of the context window (0…1) the auto-compact threshold is computed from in the progress field. Default 0.8.', ru: 'Доля контекстного окна (0…1), от которой вычисляется порог авто-сжатия в поле прогресса. По умолчанию 0.8.', es: 'Fracción de la ventana de contexto (0…1) a partir de la cual se calcula el umbral de auto-compactado en el campo de progreso. Por defecto 0.8.' },
+             },
+             // DSH-HUB-SUBAGENT-VIEW-AGENT-ROW (dsh-overrides HB.09.1).
+             // dsh-overrides CH.08: the subagent STRIP view is a three-way
+@@ -348,101 +348,102 @@
+             {
+                 // DSH-HUB-VIEW-MODES-PLACEMENT (dsh-overrides HB.09.2).
+                 path: ['statusBar', 'subagentView'],
+-                label: 'Subagent strip view',
++                label: 'Subagent strip view', descriptions: { zh: '子代理条视图', en: 'Subagent strip view', ru: 'Вид полосы субагентов', es: 'Vista de la franja de subagentes' },
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'subagentView',
+                 demoLines: 5,
+                 options: [
+-                    { value: 'todos', label: 'todos (tree + ◐ rows)' },
+-                    { value: 'cards', label: 'cards (1 row per agent)' },
+-                    { value: 'mixed', label: 'mixed (tree + agent meta)' },
+-                    { value: 'fold', label: 'fold (collapsed preview)' },
++                    { value: 'todos', label: 'todos \(tree \+ ◐ rows\)', descriptions: { zh: 'todos（树 + ◐ 行）', en: 'todos (tree + ◐ rows)', ru: 'todos (дерево + строки ◐)', es: 'todos (árbol + filas ◐)' } },
++                    { value: 'cards', label: 'cards \(1 row per agent\)', descriptions: { zh: 'cards（每个代理 1 行）', en: 'cards (1 row per agent)', ru: 'cards (1 строка на агента)', es: 'cards (1 fila por agente)' } },
++                    { value: 'mixed', label: 'mixed \(tree \+ agent meta\)', descriptions: { zh: 'mixed（树 + 代理元数据）', en: 'mixed (tree + agent meta)', ru: 'mixed (дерево + мета агентов)', es: 'mixed (árbol + meta de agentes)' } },
++                    { value: 'fold', label: 'fold \(collapsed preview\)', descriptions: { zh: 'fold（折叠预览）', en: 'fold (collapsed preview)', ru: 'fold (свёрнутый предпросмотр)', es: 'fold (vista previa plegada)' } },
+                 ],
+                 hint: 'The subagent strip above the input. todos — the todo tree with mirrored ◐ rows; cards — one FIXED row per live subagent (long text clipped by width); mixed — the tree PLUS each agent\'s done/total · duration · Nkt meta on its node; fold — the collapsed 1-line preview. Also cycled with ctrl+q.',
++                hintDescriptions: { zh: '输入框上方的子代理条。todos——镜像 ◐ 行的待办树；cards——每个活动子代理固定一行（长文本按宽度截断）；mixed——树 + 每个代理的 done/total · 时长 · Nkt 元数据挂在节点上；fold——折叠的单行预览。也可用 ctrl+q 循环。', en: 'The subagent strip above the input. todos — the todo tree with mirrored ◐ rows; cards — one FIXED row per live subagent (long text clipped by width); mixed — the tree PLUS each agent\'s done/total · duration · Nkt meta on its node; fold — the collapsed 1-line preview. Also cycled with ctrl+q.', ru: 'Полоса субагентов над вводом. todos — дерево todo с зеркальными строками ◐; cards — одна ФИКСИРОВАННАЯ строка на каждого живого субагента (длинный текст обрезается по ширине); mixed — дерево ПЛЮС метаданные каждого агента (done/total · длительность · Nkt) на его узле; fold — свёрнутый однострочный предпросмотр. Также переключается по ctrl+q.', es: 'La franja de subagentes sobre la entrada. todos — el árbol de todo con filas ◐ reflejadas; cards — una fila FIJA por subagente activo (texto largo recortado por ancho); mixed — el árbol MÁS los metadatos de cada agente (done/total · duración · Nkt) en su nodo; fold — la vista previa colapsada de una línea. También se recorre con ctrl+q.' },
+             },
+             {
+                 path: ['statusBar', 'subagentRows'],
+-                label: 'Subagent rows (◐)',
++                label: 'Subagent rows \(◐\)', descriptions: { zh: '子代理行（◐）', en: 'Subagent rows (◐)', ru: 'Строки субагентов (◐)', es: 'Filas de subagentes (◐)' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'subagentRows',
+                 demoLines: 2,
+-                hint: 'Mirrored ◐ rows of subagent tasks in the todo tree + the "◐ agents N" counter in the fold header (patches 13/14). Turning it off removes them without breaking the tree.',
++                hint: 'Mirrored ◐ rows of subagent tasks in the todo tree \+ the "◐ agents N" counter in the fold header \(patches 13/14\)\. Turning it off removes them without breaking the tree\.', hintDescriptions: { zh: '待办树中镜像的子代理任务 ◐ 行 + 折叠标题中的 "◐ agents N" 计数器（patches 13/14）。关闭它在不破坏树的前提下移除它们。', en: 'Mirrored ◐ rows of subagent tasks in the todo tree + the "◐ agents N" counter in the fold header (patches 13/14). Turning it off removes them without breaking the tree.', ru: 'Зеркальные строки ◐ задач субагентов в дереве todo + счётчик "◐ agents N" в заголовке свёртки (patches 13/14). Выключение убирает их, не ломая дерево.', es: 'Filas ◐ reflejadas de las tareas de subagentes en el árbol de todo + el contador "◐ agents N" en el encabezado del plegado (patches 13/14). Apagarlo las elimina sin romper el árbol.' },
+             },
+             // dsh-overrides CH.08: the main-agent row under the input.
+             {
+                 path: ['statusBar', 'agentRowMode'],
+-                label: 'Main-agent row (under input)',
++                label: 'Main-agent row \(under input\)', descriptions: { zh: '主代理行（输入框下方）', en: 'Main-agent row (under input)', ru: 'Строка главного агента (под вводом)', es: 'Fila del agente principal (bajo la entrada)' },
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'agentRowMode',
+                 demoLines: 3,
+                 options: [
+-                    { value: 'compact', label: 'compact (exactly 1 row)' },
+-                    { value: 'expanded', label: 'expanded (one row per step)' },
++                    { value: 'compact', label: 'compact \(exactly 1 row\)', descriptions: { zh: '紧凑（恰好 1 行）', en: 'compact (exactly 1 row)', ru: 'компактный (ровно 1 строка)', es: 'compacto (exactamente 1 fila)' } },
++                    { value: 'expanded', label: 'expanded \(one row per step\)', descriptions: { zh: '展开（每步 1 行）', en: 'expanded (one row per step)', ru: 'развёрнутый (по строке на шаг)', es: 'expandido (una fila por paso)' } },
+                 ],
+-                hint: 'The line under the input narrating the main agent plan. compact keeps a fixed 1 row (no reflow on a multi-step plan); expanded shows every step. Default compact. Hotkey alt+p toggles it.',
++                hint: 'The line under the input narrating the main agent plan\. compact keeps a fixed 1 row \(no reflow on a multi-step plan\); expanded shows every step\. Default compact\. Hotkey alt\+p toggles it\.', hintDescriptions: { zh: '输入框下方叙述主代理计划的行。compact 保留固定 1 行（多步计划不重排）；expanded 显示每一步。默认 compact。热键 alt+p 切换。', en: 'The line under the input narrating the main agent plan. compact keeps a fixed 1 row (no reflow on a multi-step plan); expanded shows every step. Default compact. Hotkey alt+p toggles it.', ru: 'Строка под вводом, описывающая план главного агента. compact держит фиксированную 1 строку (без переформатирования на многошаговом плане); expanded показывает каждый шаг. По умолчанию compact. Хоткей alt+p переключает.', es: 'La línea bajo la entrada que narra el plan del agente principal. compact mantiene 1 fila fija (sin reflujo en un plan de varios pasos); expanded muestra cada paso. Por defecto compact. La tecla alt+p lo alterna.' },
+             },
+             // dsh-overrides CH.08.2: where the main-agent row sits.
+             {
+                 path: ['statusBar', 'agentRowPlacement'],
+-                label: 'Main-agent row position',
++                label: 'Main-agent row position', descriptions: { zh: '主代理行位置', en: 'Main-agent row position', ru: 'Позиция строки главного агента', es: 'Posición de la fila del agente principal' },
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'agentRowPlacement',
+                 demoLines: 5,
+                 options: [
+-                    { value: 'below', label: 'below (under the input, default)' },
+-                    { value: 'between-subagents-and-input', label: 'between subagents and input' },
+-                    { value: 'above-subagents', label: 'above the subagent block' },
+-                    { value: 'merged-with-subagents', label: 'merged (top row of the subagent block)' },
+-                    { value: 'hidden', label: 'hidden (never shown)' },
++                    { value: 'below', label: 'below \(under the input, default\)', descriptions: { zh: '下方（输入框下，默认）', en: 'below (under the input, default)', ru: 'ниже (под вводом, по умолчанию)', es: 'abajo (bajo la entrada, predeterminado)' } },
++                    { value: 'between-subagents-and-input', label: 'between subagents and input', descriptions: { zh: '在子代理与输入框之间', en: 'between subagents and input', ru: 'между субагентами и вводом', es: 'entre subagentes y la entrada' } },
++                    { value: 'above-subagents', label: 'above the subagent block', descriptions: { zh: '在子代理块上方', en: 'above the subagent block', ru: 'над блоком субагентов', es: 'sobre el bloque de subagentes' } },
++                    { value: 'merged-with-subagents', label: 'merged \(top row of the subagent block\)', descriptions: { zh: '合并（子代理块首行）', en: 'merged (top row of the subagent block)', ru: 'объединено (верхняя строка блока субагентов)', es: 'fusionado (fila superior del bloque de subagentes)' } },
++                    { value: 'hidden', label: 'hidden \(never shown\)', descriptions: { zh: '隐藏（从不显示）', en: 'hidden (never shown)', ru: 'скрыто (никогда не показывать)', es: 'oculto (nunca se muestra)' } },
+                 ],
+-                hint: 'Where the main-agent row sits in the bottom stack: below (default) — under the status line, under the input; between-subagents-and-input — between the subagent block and the input; above-subagents — above the subagent block; merged-with-subagents — the first row inside the subagent block; hidden — not shown.',
++                hint: 'Where the main-agent row sits in the bottom stack: below \(default\) — under the status line, under the input; between-subagents-and-input — between the subagent block and the input; above-subagents — above the subagent block; merged-with-subagents — the first row inside the subagent block; hidden — not shown\.', hintDescriptions: { zh: '主代理行在底部堆栈中的位置：below（默认）— 状态行下方、输入框下方；between-subagents-and-input — 在子代理块和输入框之间；above-subagents — 在子代理块上方；merged-with-subagents — 子代理块内的第一行；hidden — 不显示。', en: 'Where the main-agent row sits in the bottom stack: below (default) — under the status line, under the input; between-subagents-and-input — between the subagent block and the input; above-subagents — above the subagent block; merged-with-subagents — the first row inside the subagent block; hidden — not shown.', ru: 'Где стоит строка главного агента в нижнем стеке: below (по умолчанию) — под статус-строкой, под вводом; between-subagents-and-input — между блоком субагентов и вводом; above-subagents — над блоком субагентов; merged-with-subagents — первая строка внутри блока субагентов; hidden — не показывается.', es: 'Dónde se sitúa la fila del agente principal en la pila inferior: below (predeterminado) — bajo la línea de estado, bajo la entrada; between-subagents-and-input — entre el bloque de subagentes y la entrada; above-subagents — sobre el bloque de subagentes; merged-with-subagents — la primera fila dentro del bloque de subagentes; hidden — no se muestra.' },
+             },
+             {
+                 path: ['statusBar', 'subagentAutoExpand'],
+-                label: 'Subagent auto-expand',
++                label: 'Subagent auto-expand', descriptions: { zh: '子代理自动展开', en: 'Subagent auto-expand', ru: 'Автораскрытие субагентов', es: 'Autoexpansión de subagentes' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'subagentAutoExpand',
+                 demoLines: 2,
+-                hint: 'The first live subagent of the session expands the todo fold once (patch 27). Manual collapsing afterwards is respected.',
++                hint: 'The first live subagent of the session expands the todo fold once \(patch 27\)\. Manual collapsing afterwards is respected\.', hintDescriptions: { zh: '会话的第一个活动子代理会展开一次待办折叠（patch 27）。之后的收折操作会被尊重。', en: 'The first live subagent of the session expands the todo fold once (patch 27). Manual collapsing afterwards is respected.', ru: 'Первый живой субагент сессии один раз разворачивает свёртку todo (patch 27). Ручное сворачивание после этого уважается.', es: 'El primer subagente vivo de la sesión expande una vez el plegado de todo (patch 27). El plegado manual posterior se respeta.' },
+             },
+             // dsh-overrides CH.07.5 — DSH-SUBAGENT-TYPE-METRICS: what a subagent
+             // row shows next to the agent. All default ON.
+             {
+                 path: ['statusBar', 'subagentShowType'],
+-                label: 'Subagent type label',
++                label: 'Subagent type label', descriptions: { zh: '子代理类型标签', en: 'Subagent type label', ru: 'Метка типа субагента', es: 'Etiqueta de tipo de subagente' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'subagentShowType',
+                 demoLines: 2,
+-                hint: 'Prefix each agent with its structural type when the child declares one (descriptor persona, continuable children only); otherwise the row keeps the plain label. Default on.',
++                hint: 'Prefix each agent with its structural type when the child declares one \(descriptor persona, continuable children only\); otherwise the row keeps the plain label\. Default on\.', hintDescriptions: { zh: '当子项声明了其结构类型时，为每个代理添加该类型前缀（descriptor persona，仅可继续的子项）；否则该行保留普通标签。默认开启。', en: 'Prefix each agent with its structural type when the child declares one (descriptor persona, continuable children only); otherwise the row keeps the plain label. Default on.', ru: 'Добавляет каждому агенту его структурный тип, когда дочерний его объявляет (descriptor persona, только continuable-дети); иначе строка остаётся с обычной меткой. По умолчанию вкл.', es: 'Prefija cada agente con su tipo estructural cuando el hijo lo declara (descriptor persona, solo hijos continuables); de lo contrario la fila conserva la etiqueta simple. Activado por defecto.' },
+             },
+             {
+                 path: ['statusBar', 'subagentShowTime'],
+-                label: 'Subagent elapsed time',
++                label: 'Subagent elapsed time', descriptions: { zh: '子代理耗时', en: 'Subagent elapsed time', ru: 'Время субагентов', es: 'Tiempo transcurrido de subagentes' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'subagentShowTime',
+                 demoLines: 2,
+-                hint: 'Show the elapsed time next to each agent (frozen on completion). Default on.',
++                hint: 'Show the elapsed time next to each agent \(frozen on completion\)\. Default on\.', hintDescriptions: { zh: '在每个代理旁显示耗时（完成时冻结）。默认开启。', en: 'Show the elapsed time next to each agent (frozen on completion). Default on.', ru: 'Показывать время рядом с каждым агентом (замирает при завершении). По умолчанию вкл.', es: 'Muestra el tiempo transcurrido junto a cada agente (se congela al completarse). Activado por defecto.' },
+             },
+             {
+                 path: ['statusBar', 'subagentShowTokens'],
+-                label: 'Subagent tokens (in/out)',
++                label: 'Subagent tokens \(in/out\)', descriptions: { zh: '子代理 token（in/out）', en: 'Subagent tokens (in/out)', ru: 'Токены субагентов (in/out)', es: 'Tokens de subagentes (in/out)' },
+                 kind: 'boolean',
+                 group: 'status-bar',
+                 demo: 'subagentShowTokens',
+                 demoLines: 2,
+-                hint: 'Show input/output tokens separately (`↑in ↓out`) next to each agent, instead of the total only. Default on.',
++                hint: 'Show input/output tokens separately \(`↑in ↓out`\) next to each agent, instead of the total only\. Default on\.', hintDescriptions: { zh: '在每个代理旁分别显示输入/输出 token（`↑in ↓out`），而不是只显示总量。默认开启。', en: 'Show input/output tokens separately (`↑in ↓out`) next to each agent, instead of the total only. Default on.', ru: 'Показывать input/output токены отдельно (`↑in ↓out`) рядом с каждым агентом, а не только сумму. По умолчанию вкл.', es: 'Muestra los tokens de entrada/salida por separado (`↑in ↓out`) junto a cada agente, en vez de solo el total. Activado por defecto.' },
+             },
+             // ── Прогресс ──
+             {
+                 path: ['hub', 'effect', 'toolProgressBars'],
+-                label: 'toolProgressBars (tool mini-bars)',
++                label: 'toolProgressBars \(tool mini-bars\)', descriptions: { zh: 'toolProgressBars（工具迷你条）', en: 'toolProgressBars (tool mini-bars)', ru: 'toolProgressBars (мини-полосы инструментов)', es: 'toolProgressBars (mini-barras de herramientas)' },
+                 kind: 'custom',
+                 group: 'hub-progress',
+                 custom: { type: 'effect', key: 'toolProgressBars', demoLines: 2 },
+@@ -455,27 +456,27 @@
+             // — settings.yaml has NO agent-presets.default field.
+             {
+                 path: ['hub', 'lazy', 'manager'],
+-                label: 'MCP manager (auto-takeover)',
++                label: 'MCP manager \(auto-takeover\)', descriptions: { zh: 'MCP 管理器（自动接管）', en: 'MCP manager (auto-takeover)', ru: 'Менеджер MCP (авто-перехват)', es: 'Gestor MCP (toma de control automática)' },
+                 kind: 'custom',
+                 group: 'hub-lazy',
+                 custom: { type: 'lazy-toggle', key: 'manager', demoLines: 1 },
+-                hint: 'Lazy MCP auto-takeover: ON — TaskGate/octa wrapped behind @yilinxiao/dsh-mcp-lazy (mode:manager); OFF — they stay direct stdio (manager entry disabled:true).',
++                hint: 'Lazy MCP auto-takeover: ON — TaskGate/octa wrapped behind @yilinxiao/dsh-mcp-lazy \(mode:manager\); OFF — they stay direct stdio \(manager entry disabled:true\)\.', hintDescriptions: { zh: '懒惰 MCP 自动接管：ON — TaskGate/octa 被包装在 @yilinxiao/dsh-mcp-lazy 之后（mode:manager）；OFF — 它们保持直接 stdio（manager 条目禁用：true）。', en: 'Lazy MCP auto-takeover: ON — TaskGate/octa wrapped behind @yilinxiao/dsh-mcp-lazy (mode:manager); OFF — they stay direct stdio (manager entry disabled:true).', ru: 'Авто-перехват lazy MCP: ON — TaskGate/octa обёрнуты за @yilinxiao/dsh-mcp-lazy (mode:manager); OFF — остаются прямыми stdio (запись manager disabled:true).', es: 'Toma de control automática de MCP lazy: ON — TaskGate/octa envueltos tras @yilinxiao/dsh-mcp-lazy (mode:manager); OFF — permanecen en stdio directo (entrada de manager disabled:true).' },
+             },
+             {
+                 path: ['hub', 'lazy', 'lazy-skills'],
+-                label: 'lazy-skills preset',
++                label: 'lazy-skills preset', descriptions: { zh: 'lazy-skills 预设', en: 'lazy-skills preset', ru: 'пресет lazy-skills', es: 'preset lazy-skills' },
+                 kind: 'custom',
+                 group: 'hub-lazy',
+                 custom: { type: 'lazy-skills', demoLines: 1 },
+-                hint: 'Toggle agent-preset.json between code-lazy (lazy MCP skills surface) and dsh-default. Persists through presetPrefs.js, NOT settings.yaml.',
++                hint: 'Toggle agent-preset\.json between code-lazy \(lazy MCP skills surface\) and dsh-default\. Persists through presetPrefs\.js, NOT settings\.yaml\.', hintDescriptions: { zh: '在 code-lazy（懒惰 MCP 技能界面）与 dsh-default 之间切换 agent-preset.json。通过 presetPrefs.js 持久化，而非 settings.yaml。', en: 'Toggle agent-preset.json between code-lazy (lazy MCP skills surface) and dsh-default. Persists through presetPrefs.js, NOT settings.yaml.', ru: 'Переключает agent-preset.json между code-lazy (поверхность lazy MCP-скиллов) и dsh-default. Пишется через presetPrefs.js, НЕ settings.yaml.', es: 'Alterna agent-preset.json entre code-lazy (superficie de skills de MCP lazy) y dsh-default. Persiste vía presetPrefs.js, NO settings.yaml.' },
+             },
+             {
+                 path: ['hub', 'lazy', 'spot'],
+-                label: 'spot cold-discovery',
++                label: 'spot cold-discovery', descriptions: { zh: 'spot 冷发现', en: 'spot cold-discovery', ru: 'spot холодное обнаружение', es: 'spot descubrimiento en frío' },
+                 kind: 'custom',
+                 group: 'hub-lazy',
+                 custom: { type: 'lazy-toggle', key: 'spot', demoLines: 1 },
+-                hint: 'spot cold-discovery gate: ON — ./spot/plugin.mjs inserts (lazy activation); OFF — omitted (the gate is disabled at the cordis layer).',
++                hint: 'spot cold-discovery gate: ON — \./spot/plugin\.mjs inserts \(lazy activation\); OFF — omitted \(the gate is disabled at the cordis layer\)\.', hintDescriptions: { zh: 'spot 冷发现开关：ON — 注入 ./spot/plugin.mjs（懒惰激活）；OFF — 省略（开关在 cordis 层禁用）。', en: 'spot cold-discovery gate: ON — ./spot/plugin.mjs inserts (lazy activation); OFF — omitted (the gate is disabled at the cordis layer).', ru: 'Гейт spot холодного обнаружения: ON — вставляет ./spot/plugin.mjs (ленивая активация); OFF — опускается (гейт отключён на уровне cordis).', es: 'Compuerta de descubrimiento en frío de spot: ON — inserta ./spot/plugin.mjs (activación perezosa); OFF — omitido (la compuerta se desactiva en la capa cordis).' },
+             },
+             ...readLazyConfig().servers.map(srv => ({
+                 path: ['hub', 'lazy', srv.name],
+@@ -487,11 +488,11 @@
+             })),
+             {
+                 path: ['hub', 'lazy', 'hint'],
+-                label: '— restart dsh to apply MCP changes —',
++                label: '— restart dsh to apply MCP changes —', descriptions: { zh: '— 重启 dsh 以应用 MCP 更改 —', en: '— restart dsh to apply MCP changes —', ru: '— перезапустите dsh, чтобы применить изменения MCP —', es: '— reinicia dsh para aplicar los cambios de MCP —' },
+                 kind: 'custom',
+                 group: 'hub-lazy',
+                 custom: { type: 'lazy-hint', demoLines: 0 },
+-                hint: 'cordis.patch.yml is regenerated on every toggle; dsh loads it on next start (homePatchPath = $DSH_HOME/profiles/dsh-tui/cordis.patch.yml).',
++                hint: 'cordis\.patch\.yml is regenerated on every toggle; dsh loads it on next start \(homePatchPath = \$DSH_HOME/profiles/dsh-tui/cordis\.patch\.yml\)\.', hintDescriptions: { zh: 'cordis.patch.yml 每次切换都会重新生成；dsh 在下次启动时加载它（homePatchPath = $DSH_HOME/profiles/dsh-tui/cordis.patch.yml）。', en: 'cordis.patch.yml is regenerated on every toggle; dsh loads it on next start (homePatchPath = $DSH_HOME/profiles/dsh-tui/cordis.patch.yml).', ru: 'cordis.patch.yml перегенерируется при каждом переключении; dsh загружает его при следующем запуске (homePatchPath = $DSH_HOME/profiles/dsh-tui/cordis.patch.yml).', es: 'cordis.patch.yml se regenera en cada alternancia; dsh lo carga en el siguiente arranque (homePatchPath = $DSH_HOME/profiles/dsh-tui/cordis.patch.yml).' },
+             },
+         ],
+     };
+--- a/lib/types/hubSections.js
++++ b/lib/types/hubSections.js
+@@ -13,14 +13,18 @@
+  * + the fields in hubSettings.js hubSettingsSectionParts() (the screen,
+  * navigation and the /effects jump pick it up the same way).
+  */
++// dsh-overrides HB.10.2: titles carry a per-language `descriptions` map
++// (zh/en/ru/es) consumed by Settings.js `pick(title, descriptions)`. `title`
++// stays the English literal so the fallback and the /effects arg jump keep
++// working unchanged.
+ export const HUB_SECTIONS = [
+-    { id: 'appearance', title: 'Оформление', group: 'hub-appearance' },
+-    { id: 'effects', title: 'Эффекты', group: 'hub-effects' },
+-    { id: 'theme', title: 'Тема', group: 'hub-theme' },
+-    { id: 'border', title: 'Рамка', group: 'hub-border' },
+-    { id: 'spinner', title: 'Спиннеры', group: 'hub-spinner' },
+-    { id: 'statusrow', title: 'Статус-ряд', group: 'status-bar' },
+-    { id: 'progress', title: 'Прогресс', group: 'hub-progress' },
++    { id: 'appearance', title: 'Appearance', descriptions: { zh: '外观', en: 'Appearance', ru: 'Оформление', es: 'Apariencia' }, group: 'hub-appearance' },
++    { id: 'effects', title: 'Effects', descriptions: { zh: '特效', en: 'Effects', ru: 'Эффекты', es: 'Efectos' }, group: 'hub-effects' },
++    { id: 'theme', title: 'Theme', descriptions: { zh: '主题', en: 'Theme', ru: 'Тема', es: 'Tema' }, group: 'hub-theme' },
++    { id: 'border', title: 'Border', descriptions: { zh: '边框', en: 'Border', ru: 'Рамка', es: 'Borde' }, group: 'hub-border' },
++    { id: 'spinner', title: 'Spinners', descriptions: { zh: '加载动画', en: 'Spinners', ru: 'Спиннеры', es: 'Spinners' }, group: 'hub-spinner' },
++    { id: 'statusrow', title: 'Status row', descriptions: { zh: '状态行', en: 'Status row', ru: 'Статус-ряд', es: 'Fila de estado' }, group: 'status-bar' },
++    { id: 'progress', title: 'Progress', descriptions: { zh: '进度', en: 'Progress', ru: 'Прогресс', es: 'Progreso' }, group: 'hub-progress' },
+ ];
+ /** Find a section by id (the /effects <section> argument jump). */
+ export function hubSectionById(id) {
+--- a/lib/types/components/SettingsExamples.js
++++ b/lib/types/components/SettingsExamples.js
+@@ -7,6 +7,10 @@
+ import { resolveFillBlendBase } from '../cardFillMode.js';
+ import { sparkline } from '../sparkline.js';
+ import { parseRGB, interpolateColor, toRGBColor, adjustSaturation } from './Spinner/spinnerUtils.js';
++// dsh-overrides HB.10.2: the language demo paints each shipped language's own
++// sample string (the same t() the picker uses), so the row shows what each
++// option renders the UI in.
++import { getLang, LANGS } from '../i18n.js';
+ // dsh-overrides CH.08: shared view-mode preview lines (same source the picker
+ // and the cycle read, so the demo cannot drift).
+ import { viewModeExamples } from './Chat/subagentViewMode.js';
+@@ -284,6 +288,24 @@
+         : ['❯ step 1/3 …  (compact: 1 row)'];
+     return (_jsx(Box, { flexDirection: 'column', children: lines.map((text, index) => (_jsx(Box, { height: 1, overflow: 'hidden', children: _jsx(Text, { dimColor: index !== 0, wrap: 'truncate-end', children: text }) }, index))) }));
+ }
++/** dsh-overrides HB.10.2: the Language row demo — one line per shipped
++ * language showing its native name and a localized greeting, the CURRENT one
++ * highlighted (the same tone language the other enums use). */
++function LanguageExample({ value }) {
++    const current = typeof value === 'string' && value !== '' ? value : getLang();
++    const sample = {
++        zh: '\u8bed\u8a00\u5df2\u5207\u6362',
++        en: 'Language switched',
++        ru: '\u042f\u0437\u044b\u043a \u043f\u0435\u0440\u0435\u043a\u043b\u044e\u0447\u0451\u043d',
++        es: 'Idioma cambiado',
++    };
++    const native = { zh: '\u4e2d\u6587', en: 'English', ru: '\u0420\u0443\u0441\u0441\u043a\u0438\u0439', es: 'Espa\u00f1ol' };
++    return (_jsx(ValuesExample, { value: current, rows: LANGS.map((lang) => ({
++            value: lang,
++            label: native[lang] ?? lang,
++            fragment: _jsx(Text, { color: "text", children: sample[lang] ?? lang }),
++        })) }));
++}
+ /**
+  * The demo registry for the plain (settings-backed) hub fields — what
+  * hubSettings.js hands to the Settings screen as HUB_FIELD_DEMOS.
+@@ -311,6 +333,7 @@
+     subagentView: SubagentViewExample,
+     agentRowMode: AgentRowModeExample,
+     agentRowPlacement: AgentRowPlacementExample,
++    language: LanguageExample,
+ };
+ // ── Effect demos (STATIC — honest glyph imitations, no animation clock) ────
+ /**
+--- a/lib/types/components/LangPicker.js
++++ b/lib/types/components/LangPicker.js
+@@ -11,7 +11,7 @@
+ export function LangPicker({ focusIndex, currentLang, onPick, }) {
+     return (_jsx(Pane, { color: "permission", children: _jsxs(Box, { flexDirection: "column", children: [_jsx(Box, { marginBottom: 1, children: _jsx(Text, { color: "remember", bold: true, children: t('lang-picker-title') }) }), _jsx(Select, { options: LANGS.map(lang => ({
+                         value: lang,
+-                        label: lang === 'zh' ? '中文' : 'English',
+-                        description: t(lang === 'zh' ? 'lang-zh-desc' : 'lang-en-desc'),
++                        label: t('lang-name-' + lang),
++                        description: t('lang-' + lang + '-desc'),
+                     })), focusIndex: focusIndex, selectedValue: currentLang, onPick: onPick ? index => onPick(index) : undefined }), _jsx(Text, { dimColor: true, italic: true, children: _jsx(HintLine, { text: t('hint-confirm-exit') }) })] }) }));
+ }

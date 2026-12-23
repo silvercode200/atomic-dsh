@@ -1,0 +1,125 @@
+# Goal:      Долг 1 (инвариант c) — честный drop полей на узких ширинах
+#            w40..w63 (TG-DSH-DEBTS-20261222, DEBTS-20261222 d1). Атлас
+#            20260923: 40/600 проверок инварианта c в busy-subagent — Ink
+#            сжимал поля в огрызки «●…», «m…», «● 1…». Причины: (1) goal-часть
+#            GoalStatusChip весила 0 клеток (textNodeWidth не видит children
+#            компонента) → бюджет не резервировал `● 1/3`; (2) percent-only
+#            ctx-сегмент ` ⚡ 69% ` считался на 1 клетку уже (stringWidth('⚡')=2);
+#            (3) plain-цепочка вычитала лишний разделитель (n вместо n-1).
+#            Фикс: goalChipText + part.width в fieldPartWidth; точная ширина
+#            ctx-сегмента; chainCells минус trailing sep в plain. Поле либо
+#            целиком, либо дропнуто; обычные ширины w47/w80/w124 сохраняют
+#            полные формы.
+# Family:    SB.10
+# Status:    live
+# Files:     lib/types/screens/StatusLine.js,
+#            lib/types/components/GoalTodoPanel.js
+# Marker:    DSH-SB101-HONEST-DROP
+# Require:   lib/types/components/GoalTodoPanel.js :: export function goalChipText(goal, minimal = false)
+# Require:   lib/types/screens/StatusLine.js :: if (typeof part.width === 'number')
+# Require:   lib/types/screens/StatusLine.js :: const ctxHeadWidth = stringWidth(' ⚡')
+# Require:   lib/types/screens/StatusLine.js :: width: stringWidth(goalChipText(channel.goal, channel.minimal))
+# Evidence:  node --test tests/statusbar-narrow-stump.test.mjs → RED 66/600
+#            (стек 140), GREEN 0/600 (600 = 24 ширины × 5 состояний × 5
+#            вариантов, инвариант c атлас-детектором + overflow); регресс
+#            w47/w80/w124 зелёный; apply failed=0; lint FAIL:0; series PASS
+# Upstream:  not-applicable
+# Added:     2026-12-22
+--- a/lib/types/screens/StatusLine.js
++++ b/lib/types/screens/StatusLine.js
+@@ -19,7 +19,7 @@
+ import { paletteFillsDistinct, pickPowerlineFill, powerlineForeground } from '../components/powerlinePalette.js';
+ import { estimateSessionCostCny, estimateSessionCostSplitCny, isDeepSeekOfficialProvider, isPeakHour } from '../deepseekPricing.js';
+ import { ActivityLine, contextPressurePct } from '../components/ActivityLine.js';
+-import { GoalStatusChip } from '../components/GoalTodoPanel.js';
++import { GoalStatusChip, goalChipText } from '../components/GoalTodoPanel.js';
+ import { formatJobDuration } from '../dsh-adapter/jobs.js';
+ /** Stable fallback for stubbed channels: verify/repro harnesses render the
+  *  real Chat with partial channel literals that predate the jobs field. */
+@@ -114,6 +114,12 @@
+     return 0;
+ }
+ function fieldPartWidth(part) {
++    // DSH-SB101-HONEST-DROP (SB.10.1): component parts (GoalStatusChip) hide
++    // their text inside the component — textNodeWidth sees no children and
++    // weighs them 0, so the budget never reserved their cells and Ink
++    // shredded neighbours into ellipsis stubs. An explicit part.width wins.
++    if (typeof part.width === 'number')
++        return part.width;
+     return textNodeWidth(part.lockHead) + textNodeWidth(part.node);
+ }
+ function fieldListWidth(parts) {
+@@ -176,7 +182,7 @@
+                 break; // rungs spent
+             kept = kept.slice();
+             const part = kept[swapAt];
+-            kept[swapAt] = { ...part, node: part.compact, compact: undefined };
++            kept[swapAt] = { ...part, node: part.compact, compact: undefined, width: undefined };
+         }
+         // Rungs spent and still over budget (w<40): honest right-to-left
+         // drop, protection included — the canon floor does not reach there.
+@@ -395,7 +401,16 @@
+                 ? subCells(frac, barCells)
+                 : mode === 'percent-only' ? { fill: '', track: '' } : ctxBarCells(frac);
+             const fillKey = pct >= PRESSURE_DANGER_PCT ? 'error' : pct >= PRESSURE_WARN_PCT ? 'warning' : 'inverseText';
+-            const ctxWidth = mode === 'percent-only' ? 3 + stringWidth(`${pct}%`) + 1 : 3 + barCells + 1 + stringWidth(`${pct}%`) + 1;
++            // DSH-SB101-HONEST-DROP (SB.10.1): the segment text is
++            // ' ⚡' + bar + ' N% '; stringWidth('⚡') is 2, so the hardcoded
++            // 3 for the head undercounted percent-only by the space before
++            // the percentage and the row overflowed by 1 cell. Measure the
++            // head and the percent tail directly instead.
++            const ctxHeadWidth = stringWidth(' ⚡');
++            const ctxPctWidth = stringWidth(` ${pct}% `);
++            const ctxWidth = mode === 'percent-only'
++                ? ctxHeadWidth + ctxPctWidth
++                : ctxHeadWidth + barCells + ctxPctWidth;
+             // dsh-overrides 40: gradient fill along the bar (barGradientFill)
+             // paints each cell its own pair color; the breath (patch 34) and
+             // the gradient stack: breath wraps the gradient at the pressure key.
+@@ -827,6 +842,9 @@
+             ? [{
+                     key: 'goal',
+                     id: 'goal',
++                    // DSH-SB101-HONEST-DROP (SB.10.1): weigh the chip by its
++                    // rendered text (fieldPartWidth honours part.width).
++                    width: stringWidth(goalChipText(channel.goal, channel.minimal)),
+                     node: _jsx(GoalStatusChip, { goal: channel.goal, minimal: channel.minimal }),
+                 }]
+             : []),
+@@ -987,7 +1005,13 @@
+         }
+     }
+     else if (powerlineHasContent && powerline !== undefined) {
+-        const chainCells = powerline.segments.reduce((sum, s) => sum + s.width + powerline.sepWidth, 0);
++        // DSH-SB101-HONEST-DROP (SB.10.1): the plain chain joins segments
++        // with n-1 separators (no trailing wedge), while the filled chain
++        // closes with a trailing wedge; counting n separators in plain mode
++        // stole one separator (3 cells) from the tail/right budget. Match
++        // the rendered chain.
++        const chainCells = powerline.segments.reduce((sum, s) => sum + s.width + powerline.sepWidth, 0)
++            - (powerline.plain && powerline.segments.length > 0 ? powerline.sepWidth : 0);
+         const chainAvail = Math.max(0, rowCells - chainCells - (powerline.segments.length > 0 ? 1 : 0) - 2);
+         shownTailParts = fitFieldParts(powerlineTailParts, chainAvail, minimumProtect);
+         shownRightParts = fitFieldParts(powerlineRightParts, Math.max(0, chainAvail - fieldListWidth(shownTailParts)), minimumProtect);
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -144,10 +144,16 @@
+  * phase. `minimal` swaps the glyph for a text form, per the minimal-mode
+  * no-emoji contract.
+  */
++// DSH-SB101-HONEST-DROP (SB.10.1): the chip text is exported so StatusLine
++// can weigh the component part (textNodeWidth cannot see a component's
++// output and scored it 0 cells, letting the row overflow into stubs).
++export function goalChipText(goal, minimal = false) {
++    return minimal
++        ? `goal ${goal.roundsStarted}/${goal.maxGoalRounds}`
++        : `${PHASE_GLYPH[goal.phase]} ${goal.roundsStarted}/${goal.maxGoalRounds}`;
++}
+ export function GoalStatusChip({ goal, minimal = false }) {
+-    return (_jsx(Text, { color: phaseColor(goal.phase), dimColor: goal.phase === 'complete', children: minimal
+-            ? `goal ${goal.roundsStarted}/${goal.maxGoalRounds}`
+-            : `${PHASE_GLYPH[goal.phase]} ${goal.roundsStarted}/${goal.maxGoalRounds}` }));
++    return (_jsx(Text, { color: phaseColor(goal.phase), dimColor: goal.phase === 'complete', children: goalChipText(goal, minimal) }));
+ }
+ function PhaseBadge({ phase, roundsStarted, maxGoalRounds, elapsed, }) {
+     const color = phaseColor(phase);

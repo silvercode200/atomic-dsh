@@ -1,0 +1,35 @@
+# Goal:      Subagent transcript rows carry a CONSTANT height signature (2) in
+#            MessageList's per-kind layout signature. The card is a fixed
+#            two-row block in every state, so keying the height cache on
+#            outputLines.length / toolCalls.length / error length made every
+#            streamed chunk invalidate the cached height and re-measure the
+#            live card. Constant signature = no per-chunk height churn.
+# Family:    MS.02
+# Status:    live
+# Files:     lib/types/components/MessageList.js
+# Evidence:  TG-DSH-SUBAGENT-CARD-DUP-20261028 wave 2; card height is fixed at
+#            2 rows by TG.14.1 (SubagentMessage.js); MessageList.js:142-146
+#            signature before the change.
+# Upstream:  not-applicable
+# Added:     2026-10-28
+# Marker:    DSH-SUBAGENT-ROW-HEIGHT
+
+--- a/lib/types/components/MessageList.js
++++ b/lib/types/components/MessageList.js
+@@ -140,10 +140,12 @@
+             break;
+         }
+         case 'subagent':
+-            // 卡片高度输入：running→settled 折叠 waterfall+tool 行（5→1 行），
+-            // failed 增加 error 行。缺这些字段的话 offscreen 结算后 cached
+-            // height 永不过期 → 滚回 blank band / 滚不到底。
+-            signatureScratch.push(row.subagent?.status ?? '', row.subagent?.toolCalls.length ?? 0, row.subagent?.outputLines.length ?? 0, row.subagent?.error?.length ?? 0);
++            // dsh-overrides 82 — DSH-SUBAGENT-ROW-HEIGHT: the compact card is a
++            // FIXED two-row block in every state (running, settled, failed), so
++            // its height input is the constant 2, not the stream counters.
++            // Keying on outputLines/toolCalls made every chunk a signature
++            // change → height re-measure → remount churn on the live card.
++            signatureScratch.push(2);
+             break;
+         case 'compact':
+             // Folded one-liner vs full summary text.

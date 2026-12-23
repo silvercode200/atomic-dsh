@@ -1,0 +1,147 @@
+# Goal:      dsh-overrides 96 — каретка ввода видна только в активном поле:
+#            неактивные строки вопросов больше не рисуют глиф `▏`; каретка
+#            PromptInput / Custom answer / Plan review мигает 530 мс (как курсор
+#            Windows в выбранном поле), при выключенных анимациях — сплошная.
+#            Выделение мышью не мигает (блинк только у каретки).
+#            rev2 (2026-11-02): мигание гейтится ФОКУСОМ терминала через базовый
+#            `useBlink` (DECSET 1004 → \e[I/\e[O). Раньше blink шёл по голому
+#            useAnimationFrame и мигал при потере фокуса окна (жалоба юзера:
+#            «мигает даже когда панель не выбрана»).
+# Family:    PI.07
+# Status:    live
+# Files:     lib/types/components/PromptInput.js, lib/types/components/questions/AskUserQuestionPanel.js, lib/types/components/questions/PlanReviewPanel.js
+# Marker:    DSH-CARET-FOCUS-BLINK
+# Evidence:  юзер: «указатель ввода показывается даже в не выделенных панелях;
+#            должно быть только в выделенной, и сделай мигающим как в Windows».
+#            Нативный курсор в TTY скрыт (renderer.js visible:false), видимый
+#            указатель — нарисованный inverse-блок / `▏` в неактивной строке.
+#            rev2: useBlink (lib/types/hooks/useBlink.js) уже делает это —
+#            useTerminalFocus() && animationsEnabled(); без фокуса возвращает
+#            isVisible=true (сплошная каретка), как при animations:false.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+
+--- a/lib/types/components/PromptInput.js
++++ b/lib/types/components/PromptInput.js
+@@ -4,11 +4,12 @@
+ import { readFile, unlink } from 'node:fs/promises';
+ import { basename } from 'node:path';
+ import { t } from '../i18n.js';
+-import { Box, Text, useInput, useTerminalSize, useTheme } from '../ui.js';
++import { Box, Text, useBlink, useInput, useTerminalSize, useTheme } from '../ui.js';
+ import { EffortChargeGlyph } from './EffortChargeGlyph.js';
+ import { EffortInputBorder } from './EffortInputBorder.js';
+ import { EffortTierBadge } from './EffortTierBadge.js';
+ import { isLightThemeActive } from '../theme.js';
++import { animationsEnabled } from '../animationsMode.js';
+ import { sessionColorHex } from '../cc/sessionColors.js';
+ // dsh-overrides 31: appearance.inputBorder accepts the same color forms
+ // as a theme file, so validation reuses customTheme's checker.
+@@ -2024,6 +2025,12 @@
+             ...visualLineRanges(tail, inputWidth).map(([s, e]) => [s + block.end, e + block.end]),
+         ]
+         : visualLineRanges(value, inputWidth);
++    // DSH-CARET-FOCUS-BLINK: Windows-like caret blink (530 ms) while the prompt
++    // has focus. useBlink gates the cycle on terminal focus (DECSET 1004) AND
++    // animationsEnabled(); when the window loses focus it returns isVisible=true,
++    // so the caret freezes solid instead of blinking (rev2 fix).
++    const caretBlinkEnabled = animationsEnabled();
++    const [, caretBlinkOn] = useBlink(caretBlinkEnabled, 530);
+     /**
+      * Inverse runs for one rendered row, shared by the inline prompt and the
+      * expanded editor: the selection's intersection (if any) and the caret
+@@ -2046,7 +2052,7 @@
+                 intervals.push([lo, hi]);
+         }
+         let endBlankCaret = false;
+-        if (absoluteLine === caretVisualLine) {
++        if (absoluteLine === caretVisualLine && caretBlinkOn) {
+             const col = Math.min(caretCharCol, text.length);
+             const clusterEnd = nextGraphemeBoundary(graphemeBoundaries(text), col);
+             if (clusterEnd > col)
+@@ -2074,7 +2080,7 @@
+         if (pos < text.length)
+             pieces.push({ text: text.slice(pos), inverse: false });
+         if (endBlankCaret)
+-            pieces.push({ text: ' ', inverse: true });
++            pieces.push({ text: ' ', inverse: caretBlinkOn });
+         return pieces;
+     };
+     const rendered = visibleLines.map((line, index) => {
+@@ -2472,7 +2478,7 @@
+                 // slot, blank when there is no notification. Unmounting it on
+                 // dismissal shrank the footer by a row and fed the inline
+                 // renderer's shrink branch (stale/duplicate scrollback rows).
+-                _jsx(Box, { height: 1, width: "100%", paddingLeft: 2, paddingRight: 1, flexDirection: "column", justifyContent: "flex-end", overflow: "hidden", children: _jsx(Box, { justifyContent: "flex-end", children: _jsx(Text, { color: lastNotification?.color, dimColor: !lastNotification?.color, wrap: "truncate", children: lastNotification?.text ?? ' ' }) }) }), _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: true, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
++                _jsx(Box, { height: 1, width: "100%", paddingLeft: 2, paddingRight: 1, flexDirection: "column", justifyContent: "flex-end", overflow: "hidden", children: _jsx(Box, { justifyContent: "flex-end", children: _jsx(Text, { color: lastNotification?.color, dimColor: !lastNotification?.color, wrap: "truncate", children: lastNotification?.text ?? ' ' }) }) }), _jsx(EffortInputBorder, { effort: channel.reasoningEffort, levels: channel.effortLevels, columns: columns, onLight: isLightThemeActive(themeName), idleColor: promptAccent, topRightLabel: topRightLabel, children: _jsxs(Box, { flexDirection: "row", alignItems: "flex-start", width: "100%", children: [_jsx(EffortChargeGlyph, { effort: channel.reasoningEffort, levels: channel.effortLevels, working: channel.working, active: channel.working === true }), vimEnabled && (_jsxs(Text, { bold: true, color: vimInsert ? 'success' : 'warning', children: [vimInsert ? 'INSERT' : 'NORMAL', " "] })), _jsx(Box, { ref: expanded ? undefined : valueBoxRef, flexGrow: 1, flexShrink: 1, onClick: handleValueClick, onDragStart: handleDragStart, onDragMove: handleDragMove, onDragEnd: handleDragEnd, children: value.length === 0 ? (_jsxs(_Fragment, { children: [_jsx(Text, { inverse: caretBlinkOn, children: " " }), _jsx(EffortTierBadge, { effort: channel.reasoningEffort, levels: channel.effortLevels, onLight: isLightThemeActive(themeName), columns: columns, leadingColumns: 3 })] })) : (_jsx(Box, { flexDirection: "column", children: rendered })) }), expandEnabled && (_jsx(Box, { flexShrink: 0, onClick: (event) => {
+                                 event.stopImmediatePropagation();
+                                 toggleExpand();
+                             }, onMouseEnter: () => {
+--- a/lib/types/components/questions/AskUserQuestionPanel.js
++++ b/lib/types/components/questions/AskUserQuestionPanel.js
+@@ -14,7 +14,7 @@
+  */
+ import React from 'react';
+ import { t } from '../../i18n.js';
+-import { Box, Text, useInput, useTerminalSize } from '../../ui.js';
++import { Box, Text, useBlink, useInput, useTerminalSize } from '../../ui.js';
+ import { useDeclaredCursor } from '../../ink/hooks/use-declared-cursor.js';
+ import { Divider } from '../design-system/Divider.js';
+ import { POINTER } from '../../cc/figures.js';
+@@ -61,6 +61,11 @@
+     const [attached, setAttached] = React.useState(() => initialCustom !== '' && !multiSelect ? (initialSelected[0] ?? null) : null);
+     const [error, setError] = React.useState(null);
+     const inputFocused = !hideCustomInput && focusIndex === options.length;
++    // DSH-CARET-FOCUS-BLINK: caret only in the focused custom row, 530 ms blink,
++    // gated on terminal focus by useBlink (rev2). useBlink already returns
++    // true (solid) when the row is not focused or the window lost focus.
++    const caretBlinkEnabled = animationsEnabled();
++    const [, caretBlinkOn] = useBlink(inputFocused && caretBlinkEnabled, 530);
+     // Chat chrome + panel scaffolding consume twelve rows before the option
+     // list: status line, outer/divider/question/list/hint spacing and content.
+     // Optional header/detail/input/error rows are charged explicitly. Long
+@@ -342,8 +346,8 @@
+                     : (_jsxs(Text, { wrap: "wrap", children: [
+                             customText.slice(0, customCursor),
+                             inputFocused
+-                                ? _jsx(Text, { ref: caretRef, inverse: true, children: cursorChar })
+-                                : _jsx(Text, { ref: caretRef, color: "suggestion", children: "\u258F" }),
++                                ? _jsx(Text, { ref: caretRef, inverse: caretBlinkOn, children: cursorChar })
++                                : null,
+                             customText.slice(inputFocused ? customCursor + 1 : customCursor),
+                         ] })) }),
+         ] }));
+--- a/lib/types/components/questions/PlanReviewPanel.js
++++ b/lib/types/components/questions/PlanReviewPanel.js
+@@ -19,8 +19,9 @@
+ // (dsh-overrides 89).
+ import React from 'react';
+ import { t } from '../../i18n.js';
+-import { Box, Text, useInput, ScrollBox, useTerminalSize } from '../../ui.js';
++import { Box, Text, useBlink, useInput, ScrollBox, useTerminalSize } from '../../ui.js';
+ import { useDeclaredCursor } from '../../ink/hooks/use-declared-cursor.js';
++import { animationsEnabled } from '../../animationsMode.js';
+ import { Divider } from '../design-system/Divider.js';
+ import { Markdown } from '../Markdown.js';
+ import { POINTER } from '../../cc/figures.js';
+@@ -94,6 +95,10 @@
+             : null;
+     const detailScrollRef = React.useRef(null);
+     const inputFocused = focusIndex === options.length;
++    // DSH-CARET-FOCUS-BLINK: caret only in the focused feedback row, 530 ms blink,
++    // gated on terminal focus by useBlink (rev2). Solid when the window loses focus.
++    const caretBlinkEnabled = animationsEnabled();
++    const [, caretBlinkOn] = useBlink(inputFocused && caretBlinkEnabled, 530);
+     // Park the native terminal cursor on the feedback caret so IME preedit
+     // (pinyin) renders inline at the input instead of the screen's bottom row
+     // (same mechanism as AskUserQuestionPanel / PromptInput). Always active —
+@@ -271,6 +276,6 @@
+                         const isApprove = option.label === approveLabel;
+                         return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(index), onMouseEnter: () => setHoverIndex(index), onMouseLeave: () => setHoverIndex(current => (current === index ? -1 : current)), backgroundColor: hoverIndex === index && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: focused, children: focused ? POINTER : ' ' }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1, children: [_jsxs(Text, { bold: focused, color: focused || isApprove ? 'claude' : undefined, wrap: "wrap", children: [index + 1, ". ", option.label] }), option.description !== undefined && (_jsx(Text, { dimColor: true, wrap: "wrap", children: option.description }))] })] }, option.label));
+                     }), _jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: focusFeedbackRow, onMouseEnter: () => setHoverIndex(options.length), onMouseLeave: () => setHoverIndex(current => (current === options.length ? -1 : current)), backgroundColor: hoverIndex === options.length && !inputFocused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : undefined, bold: inputFocused, children: inputFocused ? POINTER : ' ' }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : 'suggestion', children: PENCIL }) }), _jsx(Box, { flexDirection: "row", marginLeft: 1, children: feedback === '' && !inputFocused ? (_jsx(Text, { ref: caretRef, dimColor: true, children: t('plan-review-feedback-placeholder') })) : (_jsxs(_Fragment, { children: [_jsx(Text, { wrap: "wrap", children: feedback.slice(0, cursor) }), inputFocused
+-                                            ? _jsx(Text, { ref: caretRef, inverse: true, children: cursorChar })
+-                                            : _jsx(Text, { ref: caretRef, color: "suggestion", children: "\u258F" }), _jsx(Text, { wrap: "wrap", children: feedback.slice(inputFocused ? cursor + 1 : cursor) })] })) })] })] }), !expanded && error !== null && (_jsx(Box, { marginTop: 1, children: _jsx(Text, { color: "error", children: error }) })), !expanded && _jsx(Box, { marginTop: 1, children: _jsx(Text, { dimColor: true, children: t('plan-review-hint') }) })] }));
++                                            ? _jsx(Text, { ref: caretRef, inverse: caretBlinkOn, children: cursorChar })
++                                            : null, _jsx(Text, { wrap: "wrap", children: feedback.slice(inputFocused ? cursor + 1 : cursor) })] })) })] })] }), !expanded && error !== null && (_jsx(Box, { marginTop: 1, children: _jsx(Text, { color: "error", children: error }) })), !expanded && _jsx(Box, { marginTop: 1, children: _jsx(Text, { dimColor: true, children: t('plan-review-hint') }) })] }));
+ }

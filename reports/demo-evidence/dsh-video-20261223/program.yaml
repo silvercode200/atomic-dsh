@@ -1,0 +1,41 @@
+program: dsh_video_record
+lane: termseer
+cwd: /tmp/dsh-video-20261223/rec
+
+vars:
+  dsh_cmd: "dsh --profile dsh-tui && echo \"DSH_EX\"\"ITED_OK\" || echo \"DSH_EX\"\"ITED_FAIL\""
+
+steps:
+  - run: "zellij action toggle-fullscreen --pane-id \"$ZELLIJ_PANE_ID\"; sleep 1; stty size"
+    capture: geo_fullscreen
+    timeout: 30
+  - run: "printf 'dsh-fake-llm demo file\\nwritten by fake tool cycle\\n' > /tmp/dsh-fake-llm-demo.txt"
+    timeout: 30
+  - run: "record start dsh144_tools_20261223f 200"
+    timeout: 30
+  - send_line: "$dsh_cmd"
+  - wait_for: "dsh-TUI"
+    timeout: 120
+  - sleep: 2
+  - send_line: "SCENARIO:tools запусти тестовый цикл инструментов"
+  - wait_for: "Bash"
+    timeout: 120
+  - read_screen: true
+    capture: screen_tools
+  - wait_for: "Цикл инструментов завершён"
+    timeout: 180
+  - sleep: 4
+  - read_screen: true
+    capture: screen_final
+  - run: "frames dsh144_tools_20261223f diff"
+    capture: frames_diff
+    timeout: 120
+  - run: "record stop"
+    timeout: 60
+  - send_line: "/exit"
+  - wait_for: "DSH_EXITED_OK"
+    timeout: 60
+  - run: "python3 /tmp/dsh-video-20261223/detect.py"
+    capture: detectors
+    timeout: 120
+  - log: "geo=[$geo_fullscreen] detectors=[$detectors]"

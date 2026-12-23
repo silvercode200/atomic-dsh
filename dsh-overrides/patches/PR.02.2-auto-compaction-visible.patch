@@ -1,0 +1,196 @@
+# Goal:      автокомпакция (не только /compact) видима в статус-баре
+# Family:    PR.02
+# Status:    live
+# Files:     lib/types/dsh-adapter/channel.js
+# Evidence:  reports/autocompact-20260918/compaction-indication.md (раздел (a),
+#            окно 51.9с компакции 03637645 без единого индикатора);
+#            TG-DSH-REBUILD-20260921 узел 7 (C5)
+# Upstream:  not-applicable
+# Added:     2026-10-21 (PR.02.2 — закрывает дыру PR.02.1: manual-path only)
+#
+# 79-auto-compaction-visible (C5, canon §3): фаза АВТО-компакции тоже видима.
+# Сток: compaction/start|end от движка (dsh-compaction-basic) уходят в
+#   session/event, но renderEvent их НЕ обрабатывает (0 case'ов); activityTracker
+#   зовёт onCompact только из manual /compact; остаётся 4-6с pendingPhrase и
+#   далее ДЕСЯТКИ секунд нулевой индикации (авто-окно 51.9с, отчёт (a)).
+#   PR.02.1 закрыл только manual-путь (compact()), до авто не достаёт.
+# Фикс (всё в channel.js):
+#   1) autoBraillePhaseText(): билдер фазовой строки (кадр спиннера + i18n +
+#      elapsed). PR.02.1-версию не трогаем — у каждого патча свой маркер,
+#      apply-script'у нужна уникальность.
+#   2) Закрытие фазы висит на СОБЫТИИ, не на часах: compaction/end снимает
+#      индикатор. Фазовое состояние hoisted (autoCompactionPhase, autoPhaseTab,
+#      autoPhaseAgent) — биндинг вкладки может смениться посреди фазы, а окно
+#      индикатора должно закрыться ровно на end.
+#   3) Идентичность вкладки: `const compactionTab = agent` в начале rebind'а.
+#      Ветка session/event — стрелка, читающая agent лениво из замыкания, и
+#      сразу ниже делает `session !== agent.session` → ранний return. Отдельной
+#      переменной `tab` там НЕТ, поэтому фаза привязывается к agent.
+#   4) Бэкстоп по СЛОТУ, а не по времени фазы: PromptInput рисует только
+#      ПОСЛЕДНИЙ notice, поэтому любой посторонний notify() прячет индикатор,
+#      который ещё ~50с верен. dismiss.takeSlot() перекидывает строку фазы в
+#      конец state.notifications; это один emit на перекрывший тост, не на тик,
+#      и no-op, пока фазу ничто не заслоняет. Вызов — из ТИКА (раз в секунду),
+#      не из обработчика события: иначе shadowing-notify, пришедший сразу после
+#      compaction/start, оставлял бы фазу заслонённой до конца окна.
+#   5) Орфаны не вешают слот: повторный start пересеивает (сброс секунд),
+#      compaction/end без start, смена агента, /new и деинициализация панели —
+#      снимают фазу (диспозер подписки — вторая половина контракта закрытия).
+# Высота: единственные её события — появление в t0 и снятие на end; внутри
+#   фазы текст обновляется in place, высота константна (инвариант 48).
+# Доказательства: reports/statusbar-fix-20260919/compact-visible-probe.mjs
+#   (manual-кейс, GREEN на 58); авто-кейс — тот же pty-харнесс с e2e-хабом,
+#   триггер thresholdRatio.
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -1991,6 +1991,52 @@
+         const frame = COMPACT_PHASE_FRAMES[elapsed % COMPACT_PHASE_FRAMES.length];
+         return `${frame} ${t('compact-working')} ${elapsed}s`;
+     };
++    // dsh-overrides 79 (C5, auto): the AUTO-compaction phase (compaction/start →
++    // compaction/end from dsh-compaction-basic) has NO renderer upstream — the
++    // events land in session/event and fall through renderEvent's switch, so the
++    // ~50s window is indistinguishable from a stalled model (report (a)).
++    // PR.02.1 covers the manual /compact path only; this is its auto twin:
++    // - the phase CLOSES on the event, never on a timer (end may come at any
++    //   time; a failed/summary-less end still closes);
++    // - the 1s ticker is animation only: a lost notice row is re-seeded by
++    //   renderEvent/state.emit paths via the same endAutoCompactionPhase state
++    //   machine, so no timer accumulation is possible;
++    // - both are hoisted: the bound tab/agent can change mid-phase (session
++    //   switch, /model) while the compaction itself keeps running.
++    let autoCompactionPhase;
++    let autoPhaseTab;
++    let autoPhaseAgent;
++    /**
++     * Phase text for the AUTO-compaction indicator. Same computation as
++     * PR.02.1's compactPhaseText (kept separate so the two patches stay
++     * independent and each marker remains unique for the apply script).
++     *
++     * @param {number} phaseStart - Date.now() of the phase start
++     * @returns {string} one line for the fixed height-1 notice slot
++     */
++    const autoBraillePhaseText = (phaseStart) => {
++        const elapsed = Math.max(0, Math.floor((Date.now() - phaseStart) / 1000));
++        const frame = COMPACT_PHASE_FRAMES[elapsed % COMPACT_PHASE_FRAMES.length];
++        return `${frame} ${t('compact-working')} ${elapsed}s`;
++    };
++    /**
++     * Tear down the auto-compaction phase if (and only if) it is still the
++     * current phase on the given tab. Idempotent; safe to call from any path.
++     *
++     * @param {{ notify: (text: string, options?: object) => Function }} state
++     * @param {unknown} tab - the tab the phase belongs to
++     */
++    const endAutoCompactionPhase = (state, tab) => {
++        if (autoCompactionPhase === undefined || autoPhaseTab !== tab)
++            return;
++        const phase = autoCompactionPhase;
++        autoCompactionPhase = undefined;
++        autoPhaseTab = undefined;
++        autoPhaseAgent = undefined;
++        clearInterval(phase.tick);
++        phase.dismiss();
++    };
++
+     /**
+      * Cancel an in-flight manual compaction and wait for it to settle.
+      * Aborting tears the summarizer stream down; dsh-compaction then closes
+@@ -4224,6 +4270,20 @@
+                 item.text = nextText;
+                 state.emit();
+             };
++            // dsh-overrides 79 (C5, auto): a phase indicator is the FOOTER OWNER
++            // for its whole window. PromptInput draws only the last notice, so any
++            // unrelated notify() pushes its own row over the phase and blanks an
++            // indicator that is still true for another ~50s. `takeSlot()` re-pushes
++            // this row as the last one; it is a no-op while nothing shadows it, so
++            // it costs a single emit per shadowing notice, not per tick.
++            dismiss.takeSlot = () => {
++                if (state.notifications.indexOf(item) >= 0
++                    && state.notifications[state.notifications.length - 1] === item)
++                    return;
++                remove();
++                state.notifications.push(item);
++                state.emit();
++            };
+             return dismiss;
+         },
+         setDiffLayout(layout) {
+@@ -7065,6 +7125,13 @@
+         // rebinds), so a leaked listener would keep firing for every future
+         // agent of this channel.
+         const freshSubscriptions = [];
++        // dsh-overrides 79 (C5, auto): the tab identity for the auto-compaction
++        // phase. Declared HERE, not inside the session/event arm: that handler
++        // is an arrow capturing this binding, and `session !== agent.session`
++        // returns early just below — `agent` is read lazily from the enclosing
++        // scope, so one binding per rebind is enough and stays identical for
++        // every event of the phase.
++        const compactionTab = agent;
+         const track = (dispose) => {
+             freshSubscriptions.push(dispose);
+             return dispose;
+@@ -7117,6 +7184,21 @@
+                         dispose();
+                 };
+             })()),
++            // dsh-overrides 79 (C5, auto): the engine-owned compaction phase.
++            // The disposer is the close contract's second half: a panel teardown
++            // (/new, reinit, agent replacement) must not leave a ticker writing
++            // into a dead state nor a sticky notice slot bound. Phase state is
++            // hoisted — the bound tab/agent may change mid-phase while the
++            // engine-side compaction keeps running.
++            track(() => () => {
++                if (autoCompactionPhase === undefined)
++                    return;
++                clearInterval(autoCompactionPhase.tick);
++                autoCompactionPhase.dismiss();
++                autoCompactionPhase = undefined;
++                autoPhaseTab = undefined;
++                autoPhaseAgent = undefined;
++            }),
+             track(ctx.on('session/event', (session, event) => {
+                 // The currently bound main session always wins. SubagentActivityStore
+                 // intentionally retains Session-object mappings for completed cards;
+@@ -7170,6 +7252,40 @@
+                 // Mode-affecting atoms fold into the Shift+Tab mode indicator the
+                 // moment they land (whether appended by cycleMode or by hand).
+                 const eventType = event.type;
++                // dsh-overrides 79 (C5, auto): compaction/start opens the phase.
++                // It closes on compaction/end (below) — never on a timer: the
++                // engine appends end for success, failure and cancel alike, and
++                // the window length is not knowable in advance (observed 52s).
++                // The 1s ticker is animation only; the status-bar backstop
++                // (dismiss.takeSlot) re-seats a notice row evicted by any other
++                // toast, since PromptInput renders only the LAST notification.
++                if (eventType === 'compaction/start') {
++                    // A repeated start (re-entered window) re-seeds the EXISTING
++                    // notice instead of stacking a second slot — the slot is a
++                    // single fixed height-1 row (invariant 48).
++                    if (autoCompactionPhase !== undefined && autoPhaseTab === compactionTab) {
++                        autoCompactionPhase.startedAt = Date.now();
++                        autoCompactionPhase.dismiss.update(autoBraillePhaseText(autoCompactionPhase.startedAt));
++                    }
++                    else {
++                        if (autoCompactionPhase !== undefined)
++                            endAutoCompactionPhase(state, autoPhaseTab);
++                        const phase = { startedAt: Date.now(), tick: undefined, dismiss: undefined };
++                        phase.dismiss = state.notify(autoBraillePhaseText(phase.startedAt), { timeoutMs: 0 });
++                        phase.tick = setInterval(() => {
++                            phase.dismiss.update(autoBraillePhaseText(phase.startedAt));
++                            // Reclaim the footer if an unrelated notice took it:
++                            // a live phase outranks a transient toast.
++                            phase.dismiss.takeSlot?.();
++                        }, 1000);
++                        autoCompactionPhase = phase;
++                        autoPhaseTab = compactionTab;
++                        autoPhaseAgent = agent;
++                    }
++                }
++                // dsh-overrides 79: close on the event, whatever the outcome.
++                if (eventType === 'compaction/end')
++                    endAutoCompactionPhase(state, compactionTab);
+                 if (eventType === 'plan/mode' || eventType === 'sandbox/mode' || eventType === 'approval/policy') {
+                     refreshMode();
+                 }

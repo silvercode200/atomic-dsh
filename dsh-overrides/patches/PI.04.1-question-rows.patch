@@ -1,0 +1,81 @@
+# Goal:      dsh-overrides 86 — панель вопросов: строки больше не уезжают
+#            вниз при смене фокуса (marginTop по фокусу → 0, горизонтальный
+#            focusSlide 2→1→0), у каждого варианта и строки Custom answer
+#            есть фиксированная колонка нумерации (N.), строка Custom answer
+#            держит подпись в фиксированной колонке и не разъезжается флексом,
+#            курсор стоит рядом с текстом, а не у края терминала.
+# Family:    PI.04
+# Status:    live
+# Files:     lib/types/components/questions/AskUserQuestionPanel.js
+# Marker:    DSH-QUESTION-ROWS
+# Evidence:  TG-DSH-SUBAGENT-CARD-DUP-20261028; дефект (3): marginTop по
+#            фокусу, нет нумерации, Custom answer разъезжается на flexGrow.
+# Upstream:  not-applicable
+# Added:     2026-11-01
+
+--- a/lib/types/components/questions/AskUserQuestionPanel.js
++++ b/lib/types/components/questions/AskUserQuestionPanel.js
+@@ -21,6 +21,8 @@
+ import { PlanReviewPanel } from './PlanReviewPanel.js';
+ import { isPlainReturnInput } from '../../utils/modifiers.js';
+ import { listWindow } from '../listWindow.js';
++import { stringWidth } from '../../ink/stringWidth.js';
++import { animationsEnabled } from '../../animationsMode.js';
+ const CHECKED = '◉';
+ const UNCHECKED = '○';
+ const PENCIL = '✎';
+@@ -308,9 +310,43 @@
+         onAnswer({ selected: [label], ...(text !== '' ? { custom: text } : {}) });
+     };
+     const [hoverIndex, setHoverIndex] = React.useState(-1);
+-    const renderInputRow = () => (_jsxs(Box, { flexDirection: "row", marginTop: inputFocused ? 1 : 0, onClick: focusInputRow, onMouseEnter: () => setHoverIndex(options.length), onMouseLeave: () => setHoverIndex(current => (current === options.length ? -1 : current)), backgroundColor: hoverIndex === options.length && !inputFocused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : undefined, bold: inputFocused, children: inputFocused ? POINTER : ' ' }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : 'suggestion', children: PENCIL }) }), _jsxs(Box, { flexDirection: "row", marginLeft: 1, children: [_jsx(Text, { bold: inputFocused, color: inputFocused ? 'claude' : 'suggestion', children: t('question-custom-tab') }), attached !== null && (_jsx(Text, { color: "suggestion", children: t('question-attached-label', { label: attached }) })), _jsx(Text, { dimColor: true, children: "\uFF1A" }), customText === '' && !inputFocused ? (_jsx(Text, { ref: caretRef, dimColor: true, children: t('question-direct-input') })) : (_jsxs(_Fragment, { children: [_jsx(Text, { wrap: "wrap", children: customText.slice(0, customCursor) }), inputFocused
++    // dsh-overrides 86 — DSH-QUESTION-ROWS: numbering column — always on,
++    // fixed width, never changes a row's height. "Custom answer" is the last
++    // numbered row.
++    const numberWidth = String(options.length + 1).length + 2;
++    // dsh-overrides 86: focusing a row never moves the list vertically any
++    // more. The affordance is a short two-step horizontal nudge (2 → 1 → 0
++    // cells) of the focused row's text; with animations off it is instant.
++    const [focusSlide, setFocusSlide] = React.useState(0);
++    React.useEffect(() => {
++        if (!animationsEnabled()) {
++            setFocusSlide(0);
++            return undefined;
++        }
++        setFocusSlide(2);
++        const first = setTimeout(() => setFocusSlide(1), 55);
++        const second = setTimeout(() => setFocusSlide(0), 115);
++        return () => {
++            clearTimeout(first);
++            clearTimeout(second);
++        };
++    }, [focusIndex]);
++    const renderInputRow = () => (_jsxs(Box, { flexDirection: "row", onClick: focusInputRow, onMouseEnter: () => setHoverIndex(options.length), onMouseLeave: () => setHoverIndex(current => (current === options.length ? -1 : current)), backgroundColor: hoverIndex === options.length && !inputFocused ? 'userMessageBackgroundHover' : undefined, children: [
++            _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : undefined, bold: inputFocused, children: inputFocused ? POINTER : ' ' }) }),
++            _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: inputFocused ? 'claude' : 'suggestion', children: PENCIL }) }),
++            _jsx(Box, { width: numberWidth, flexShrink: 0, children: _jsx(Text, { dimColor: true, children: `${options.length + 1}.` }) }),
++            _jsx(Box, { width: stringWidth(t('question-custom-tab')) + (attached === null ? 1 : 0), flexShrink: 0, children: _jsx(Text, { bold: inputFocused, color: inputFocused ? 'claude' : 'suggestion', wrap: "truncate", children: t('question-custom-tab') }) }),
++            attached !== null && (_jsx(Box, { flexShrink: 0, marginRight: 1, children: _jsx(Text, { color: "suggestion", wrap: "truncate", children: t('question-attached-label', { label: attached }) }) })),
++            _jsx(Box, { flexGrow: 1, flexShrink: 1, marginLeft: inputFocused ? focusSlide : 0, children: customText === '' && !inputFocused
++                    ? _jsx(Text, { ref: caretRef, dimColor: true, wrap: "truncate", children: t('question-direct-input') })
++                    : (_jsxs(Text, { wrap: "wrap", children: [
++                            customText.slice(0, customCursor),
++                            inputFocused
+                                 ? _jsx(Text, { ref: caretRef, inverse: true, children: cursorChar })
+-                                : _jsx(Text, { ref: caretRef, color: "suggestion", children: "\u258F" }), _jsx(Text, { wrap: "wrap", children: customText.slice(inputFocused ? customCursor + 1 : customCursor) })] }))] })] }));
++                                : _jsx(Text, { ref: caretRef, color: "suggestion", children: "\u258F" }),
++                            customText.slice(inputFocused ? customCursor + 1 : customCursor),
++                        ] })) }),
++        ] }));
+     const renderOptions = () => (_jsxs(Box, { flexDirection: "column", marginTop: 1, children: [options.slice(optionWindow.start, optionWindow.end).map((option, index) => {
+                 const absoluteIndex = optionWindow.start + index;
+                 const focused = absoluteIndex === focusIndex;
+@@ -326,7 +362,7 @@
+                 const description = windowedOptions
+                     ? option.description?.replace(/\s+/gu, ' ').trim()
+                     : option.description;
+-                return (_jsxs(Box, { flexDirection: "row", marginTop: !windowedOptions && focused ? 1 : 0, onClick: () => clickOption(absoluteIndex), onMouseEnter: () => setHoverIndex(absoluteIndex), onMouseLeave: () => setHoverIndex(current => (current === absoluteIndex ? -1 : current)), backgroundColor: hoverIndex === absoluteIndex && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: focused, children: pointer }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: selected, children: selected ? (multiSelect ? CHECKED : '●') : UNCHECKED }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1, children: [_jsx(Text, { bold: focused || selected, color: focused ? 'claude' : undefined, wrap: windowedOptions ? 'truncate' : 'wrap', children: label }), description !== undefined && (_jsx(Text, { dimColor: true, wrap: windowedOptions ? 'truncate' : 'wrap', children: description }))] })] }, `${absoluteIndex}:${option.label}`));
++                return (_jsxs(Box, { flexDirection: "row", marginTop: 0, onClick: () => clickOption(absoluteIndex), onMouseEnter: () => setHoverIndex(absoluteIndex), onMouseLeave: () => setHoverIndex(current => (current === absoluteIndex ? -1 : current)), backgroundColor: hoverIndex === absoluteIndex && !focused ? 'userMessageBackgroundHover' : undefined, children: [_jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: focused, children: pointer }) }), _jsx(Box, { width: 1, flexShrink: 0, children: _jsx(Text, { color: focused ? 'claude' : undefined, bold: selected, children: selected ? (multiSelect ? CHECKED : '●') : UNCHECKED }) }), _jsx(Box, { width: numberWidth, flexShrink: 0, children: _jsx(Text, { dimColor: true, children: `${absoluteIndex + 1}.` }) }), _jsxs(Box, { flexDirection: "column", marginLeft: 1 + (focused ? focusSlide : 0), children: [_jsx(Text, { bold: focused || selected, color: focused ? 'claude' : undefined, wrap: windowedOptions ? 'truncate' : 'wrap', children: label }), description !== undefined && (_jsx(Text, { dimColor: true, wrap: windowedOptions ? 'truncate' : 'wrap', children: description }))] })] }, `${absoluteIndex}:${option.label}`));
+             }), hideCustomInput ? null : renderInputRow()] }));
+     const hintParts = inputFocused
+         ? [

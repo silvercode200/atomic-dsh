@@ -1,0 +1,257 @@
+# Goal:      DSH-COUNTER-TREE-AWARE: панель todo показывает TREE-aware счётчик
+#            (done/total рекурсивно по всему дереву, НЕ только верхний уровень),
+#            и todo/write несёт монотонную ревизию снапшота (state.todosRevision).
+#            Симптом владельца: `10/10` вместо актуального `6/10` на дереве, где
+#            родители закрыты, а дети ещё работают — плоский top-level фильтр
+#            видел закрытых родителей и не считал дерево. Хедер `✓ done/total`,
+#            мини-полоса TodoProgressBar и fold-сводка считают дерево (recursive
+#            walk, как channel.js todoStatsOf); счётчик закеширован через
+#            React.useMemo по [allTodos, revision]. `todoCurrent` — ЕДИНЫЙ обход
+#            для панельного `● current` и планового `step k/n` (CH.08.5), чтобы
+#            они не расходились; ревизия бампается чистой bumpTodosRevision на
+#            todo/write И на 7 reset-путях (resume/rewind/session-switch).
+# Family:    TG.17
+# Status:    live
+# Files:     lib/types/components/GoalTodoPanel.js,
+#            lib/types/dsh-adapter/channel.js
+# Marker:    DSH-COUNTER-TREE-AWARE
+# Evidence:  node --test tests/goaltodo-counter-tree.test.mjs → 0 fail
+#            (todoTreeStats: дерево с вложенными completed даёт flat-подсчёт;
+#            todoCurrent: панельный ● и step k/n — ОДИН узел в 3 сценариях;
+#            bumpTodosRevision(state): поведенческий рост ревизии на todo/write
+#            и на reset; source-контракт на marker в теле +-строки).
+# Upstream:  not-applicable
+# Added:     2026-11-03
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -275,6 +275,59 @@
+     return 1 + (item.children ?? []).reduce((sum, child) => sum + flatCount(child), 0);
+ }
+ /**
++ * dsh-overrides TG.17.1 — DSH-COUNTER-TREE-AWARE: recursive done/total over
++ * the whole normalized tree (mirrors channel.js `todoStatsOf`): `total`
++ * counts EVERY node at every level, `done` counts `completed` at every
++ * level. The header counter and the mini progress bar feed on this instead
++ * of a flat top-level filter, so a tree whose parents are `completed` while
++ * their children still run reports the FULL-tree counts (e.g. `6/10`, not
++ * `10/10` — a completed parent still counts in `done` even while its open
++ * children keep `total` high).
++ */
++export function todoTreeStats(items) {
++    let done = 0;
++    let total = 0;
++    for (const item of items) {
++        total += 1;
++        if (item.status === 'completed')
++            done += 1;
++        if (item.children !== undefined && item.children.length > 0) {
++            const sub = todoTreeStats(item.children);
++            done += sub.done;
++            total += sub.total;
++        }
++    }
++    return { done, total };
++}
++/** Preorder contents of the tree (same order `walkTree` renders) — one shared
++ *  walk so the main-agent plan `step k/n` and the header `✓ X/N` agree. */
++export function todoTreePreorder(items, out = []) {
++    for (const item of items) {
++        out.push(item);
++        if (item.children !== undefined && item.children.length > 0)
++            todoTreePreorder(item.children, out);
++    }
++    return out;
++}
++/**
++ * dsh-overrides TG.17.1 — DSH-COUNTER-TREE-AWARE: the SINGLE walk both the
++ * panel `● current` marker and the plan `step k/n` read. `ordered` is the
++ * flat-preorder array; `index`/`current` pick the active node the SAME way the
++ * plan does (first `in_progress`, else the first non-completed, else index 0),
++ * so the panel can never show a different "current" than the plan's step. A
++ * flat top-level `findIndex` disagreed with the preorder plan whenever the
++ * in-progress child sat under an earlier completed parent — two «current» rows
++ * on screen (MAJOR-1 review finding). Exported so Chat.js derives the plan
++ * from the same helper instead of a second walk.
++ */
++export function todoCurrent(items) {
++    const ordered = todoTreePreorder(items);
++    const inProgress = ordered.findIndex(todo => todo.status === 'in_progress');
++    const firstOpen = ordered.findIndex(todo => todo.status !== 'completed');
++    const index = inProgress >= 0 ? inProgress : (firstOpen >= 0 ? firstOpen : 0);
++    return { ordered, index, current: ordered[index] };
++}
++/**
+  * One preorder walk of the combined tree (main todos with subagent groups
+  * attached, orphan groups and the overflow line appended at the root)
+  * producing flat render rows: the `last` flag of every ancestor
+@@ -391,10 +444,18 @@
+         ] }));
+ }
+ 
+-export function GoalTodoPanel({ channel, collapsed = false, onToggle, viewMode = 'todos', agentRow = null, }) {
++export function GoalTodoPanel({ channel, collapsed = false, onToggle, viewMode = 'todos', agentRow = null, revision }) {
+     const goal = channel.goal;
+     const allTodos = channel.todos ?? [];
+-    const doneCount = allTodos.filter(todo => todo.status === 'completed').length;
++    // dsh-overrides TG.17.1 — DSH-COUNTER-TREE-AWARE: the header counter is
++    // TREE-aware (recursive done/total over the whole normalized tree), not a
++    // flat top-level filter. `channel.todos` carries `children` (core patch
++    // 04, depth <= 3); a flat filter reported `10/10` whenever the model
++    // closed parents whose children still run. Same walk `walkTree` renders.
++    // Keyed on the `revision` prop so a NEW snapshot (resume/rewind, a
++    // replayed byte-identical list) always invalidates the memo — the counter
++    // can never show the previous phase's numbers.
++    const treeStats = React.useMemo(() => todoTreeStats(allTodos), [allTodos, revision]);
+     // Local goal timer: remember when this goal id first rendered. Written in
+     // render (idempotent lazy ref init) so a fresh mount with a live goal
+     // starts counting immediately.
+@@ -527,8 +588,8 @@
+     // dsh-overrides TG.15.1: folded view keeps a real status summary — task and
+     // agent counts plus the current in-work item — instead of a blank strip.
+     const foldSummaryParts = [];
+-    if (allTodos.length > 0)
+-        foldSummaryParts.push(`✓ ${doneCount}/${allTodos.length}`);
++    if (treeStats.total > 0)
++        foldSummaryParts.push(`✓ ${treeStats.done}/${treeStats.total}`);
+     if (liveAgents.length > 0)
+         foldSummaryParts.push(`◐ ${liveAgents.length} agents`);
+     if (liveJobs.length > 0)
+@@ -588,11 +649,12 @@
+     // in_progress row, else the first open one) on its own line, plus the
+     // next open row after it, so the folded panel stays a fixed 1-3 lines
+     // while still narrating what runs and what is next.
+-    const inProgressIndex = allTodos.findIndex(todo => todo.status === 'in_progress');
+-    const currentIdx = inProgressIndex >= 0
+-        ? inProgressIndex
+-        : allTodos.findIndex(todo => todo.status !== 'completed');
+-    const current = currentIdx >= 0 ? allTodos[currentIdx] : undefined;
++    // dsh-overrides TG.17.1 — DSH-COUNTER-TREE-AWARE: the folded preview's
++    // `current` row comes from the SAME shared preorder walk as the plan
++    // `step k/n` (todoCurrent) — a second flat top-level scan used to point
++    // the panel at a different node than the plan whenever a completed parent
++    // sat above the active child (MAJOR-1: two «current» rows on screen).
++    const { current } = todoCurrent(allTodos);
+     // dsh-overrides 14: assemble the combined tree and walk it into rows.
+     // Completed rows fold on idle (tree-aware, above); subagent groups then
+     // anchor into the pruned copy.
+@@ -715,7 +777,7 @@
+     const rows = walkTree(combined, [], { mainCount: 0, merged: mergedRunning }, []);
+     return (_jsxs(Box, { flexDirection: "column", paddingLeft: 2, paddingRight: 2, children: [agentRow, goal !== undefined && (_jsxs(Box, { flexDirection: "column", marginBottom: showTodoSection ? 1 : 0, children: [_jsxs(Box, { flexDirection: "row", width: "100%", children: [_jsx(Text, { color: "suggestion", children: "�� " }), _jsx(Box, { flexGrow: 1, flexShrink: 1, children: effectEnabled('headerTextGradient')
+                         ? _jsx(Text, { bold: true, wrap: "truncate", children: gradientText(String(goal.objective), now, gtpParseRGB(getTheme(glThemeName).suggestion) ?? { r: 133, g: 150, b: 190 }, gtpParseRGB(getTheme(glThemeName).claudeShimmer) ?? { r: 171, g: 194, b: 236 }, 2400) })
+-                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), allTodos.length > 0 && (_jsxs(Text, { dimColor: true, children: ["✓"] })), allTodos.length > 0 && (_jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime })), (subagentRowsOn || cardsMode || mixedMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", _jsx(Text, { color: liveGlyphTone, wrap: "truncate", children: "◐" }), " ", agentHeaderText(liveAgents)] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", t('goal-todo-header-jobs', { n: liveJobs.length })] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", height: subagentRowHeight(agentCards.length), flexShrink: 0, children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4), glyphColor: liveGlyphTone }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
++                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), treeStats.total > 0 && (_jsxs(Text, { dimColor: true, children: ["✓"] })), treeStats.total > 0 && (_jsx(TodoProgressBar, { done: treeStats.done, total: treeStats.total, themeName: glThemeName, time: headerTime })), (subagentRowsOn || cardsMode || mixedMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", _jsx(Text, { color: liveGlyphTone, wrap: "truncate", children: "◐" }), " ", agentHeaderText(liveAgents)] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", t('goal-todo-header-jobs', { n: liveJobs.length })] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", height: subagentRowHeight(agentCards.length), flexShrink: 0, children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4), glyphColor: liveGlyphTone }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
+                 // dsh-overrides 14: one flat row list from the tree walk.
+                 // Main rows keep the patch-13 look (dim branches, ● ○ ✓);
+                 // subagent rows are mist-rose with ◐ (works) / ○ (waits for
+--- a/lib/types/dsh-adapter/channel.js
++++ b/lib/types/dsh-adapter/channel.js
+@@ -402,6 +402,21 @@
+         logForDebugging(`todo/write: dropped ${todos.length - normalized.length} malformed item(s)`);
+     return normalized;
+ }
++/**
++ * dsh-overrides TG.17.1 — DSH-COUNTER-TREE-AWARE: advance the snapshot
++ * revision. Pure (mutates only its argument) so the freshness contract is
++ * testable by BEHAVIOR — call it, watch the value grow — instead of grepping
++ * the source (the MAJOR-2 review finding). Called on every accepted
++ * `todo/write` AND on every reset path that clears `state.todos` (resume /
++ * rewind / session switch): the panel memo ([allTodos, revision]) already
++ * sees a fresh `[]` identity, but reset paths bump the revision too so the
++ * counter is monotonic and a replayed byte-identical list can never leave a
++ * stale derived value.
++ */
++export function bumpTodosRevision(state) {
++    state.todosRevision = (state.todosRevision ?? 0) + 1;
++    return state.todosRevision;
++}
+ const ARGS_PREVIEW_LIMIT = 160;
+ const RESULT_PREVIEW_LIMIT = 240;
+ /** Local `!`-command output cap (mirrors the result preview limit). */
+@@ -1686,6 +1701,7 @@
+         // Goal/todo/title are session-scoped; the replay re-derives them for
+         // the session being entered (or leaves them empty).
+         state.todos = [];
++        bumpTodosRevision(state);
+         // Queued-but-undelivered messages live in the OLD agent's inbox; the
+         // swap must drop their previews or they linger forever (unretirable —
+         // retire events are filtered to the new agent, unwithdrawable — the
+@@ -2404,6 +2420,7 @@
+         nextRowId = 0;
+         state.rows.length = 0;
+         state.todos = [];
++        bumpTodosRevision(state);
+         state.pending = [];
+         state.goal = undefined;
+         state.sessionTitle = '';
+@@ -2547,6 +2564,7 @@
+         nextRowId = 0;
+         state.rows.length = 0;
+         state.todos = [];
++        bumpTodosRevision(state);
+         state.pending = [];
+         state.goal = undefined;
+         state.sessionTitle = '';
+@@ -2708,6 +2726,13 @@
+         agentPreset: options.agentPreset,
+         goal: undefined,
+         todos: [],
++        // dsh-overrides TG.17.1 — DSH-COUNTER-TREE-AWARE: monotonic revision
++        // of the `title` snapshot. `state.todos` stays a plain array (every
++        // existing consumer keeps reading it unchanged); the revision rides
++        // NEXT to it so a view can key a memo/effect on it and recompute on
++        // every `todo/write` — a stale or replayed snapshot (resume/rewind)
++        // can never leave a cached tree counter showing the previous phase.
++        todosRevision: 0,
+         loadedContext: undefined,
+         pending: [],
+         // dsh-overrides 38+52: /effects — single source of the entry (the
+@@ -4063,6 +4088,7 @@
+             // Goal/todo/title are session-scoped; the replay re-derives them for
+             // the session being entered (or leaves them empty).
+             state.todos = [];
++            bumpTodosRevision(state);
+             // Queued-but-undelivered messages live in the OLD agent's inbox; the
+             // swap must drop their previews or they linger forever (unretirable —
+             // retire events are filtered to the new agent, unwithdrawable — the
+@@ -4243,6 +4269,7 @@
+             // Goal/todo/title are session-scoped; the replay re-derives them for
+             // the session being entered (or leaves them empty).
+             state.todos = [];
++            bumpTodosRevision(state);
+             // Queued-but-undelivered messages live in the OLD agent's inbox; the
+             // swap must drop their previews or they linger forever (unretirable —
+             // retire events are filtered to the new agent, unwithdrawable — the
+@@ -4444,6 +4471,7 @@
+             // Goal/todo/title are session-scoped; the replay re-derives them for
+             // the session being entered (or leaves them empty).
+             state.todos = [];
++            bumpTodosRevision(state);
+             // Queued-but-undelivered messages live in the OLD agent's inbox; the
+             // swap must drop their previews or they linger forever (unretirable —
+             // retire events are filtered to the new agent, unwithdrawable — the
+@@ -5580,6 +5608,7 @@
+             nextRowId = 0;
+             state.rows.length = 0;
+             state.todos = [];
++            bumpTodosRevision(state);
+             state.pending = [];
+             state.goal = undefined;
+             state.sessionTitle = '';
+@@ -7385,8 +7414,16 @@
+                 // Match by name so the TUI remains loadable without that plugin.
+                 if (event.type === 'todo/write') {
+                     const todos = todoPanelItems(event.data);
+-                    if (todos !== undefined)
++                    if (todos !== undefined) {
+                         state.todos = todos;
++                        // dsh-overrides TG.17.1 — DSH-COUNTER-TREE-AWARE:
++                        // bump the revision on every accepted snapshot so a
++                        // tree-aware counter keyed on it recomputes even when
++                        // the new list is byte-identical (replay) or when the
++                        // array identity is reused by a caller. Same pure
++                        // helper the reset paths use — one freshness contract.
++                        bumpTodosRevision(state);
++                    }
+                     break;
+                 }
+                 // Logged preset switch (blank sessions only, issue #8): a transcript

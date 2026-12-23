@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# pre-commit hook: block sensitive values from entering the repository.
+# Installed via: git config core.hooksPath scripts/git-hooks
+# Sec-clean 2026-10-16; class-based rules 2026-10-21 (denylist → classes).
+#
+# Usage:
+#   scripts/git-hooks/pre-commit            # scan staged files (hook mode)
+#   scripts/git-hooks/pre-commit --all      # scan every tracked file (audit)
+#
+# Rule classes (a denylist alone does not survive a new relay host):
+#   R1 secrets               GitHub/Slack/[AN]/[OI]/AWS/GCP tokens, PEM blocks
+#   R2 private IPs           RFC1918 + CGNAT 100.64/10 (QEMU NAT 10.0.2.x allowed)
+#   R3 absolute home paths   /home/<name>/, /Users/<name>/ (placeholder /home/user/ ok)
+#   R4 known infra hosts     explicit denylist, defense in depth
+#   R5 live-config oracle    hosts from ~/.dsh/settings.yaml must never be in the repo
+#   R6 example endpoint      *.example baseURL/url/host must be relay.example.com|localhost
+#   R7 example catalog       settings.yaml.example id:/model: must be masked
+#
+# Findings print file:line and the rule id only — never the offending value,
+# so hook output can be pasted into a ticket without re-leaking it.
+
+set -euo pipefail
+
+# Assembled at runtime so the literals never appear in this file (self-scan clean).
+_H='/home/o''leg'
+_FORBIDDEN_HOSTS='vip\.bandelbanget\.xyz|api\.codex-api\.ru|82\.21\.114\.186'
+_HOME_PATH='(^|[^A-Za-z0-9._-])/home/'"$(printf '%s' "${_H#/home/}")"'/|(^|[^A-Za-z0-9._-])/Users/[A-Za-z0-9._-]+/'
+_HOME_ALLOW='/home/user/'
+_SECRETS='gh[pousr]_[0-9a-zA-Z]{20,}|xox[baprs]-[0-9a-zA-Z-]{10,}|sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{16,}|sk-[a-zA-Z0-9]{32,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY-----'
+# RFC1918 + CGNAT. 10.0.2.0/24 is QEMU/VBox user-mode NAT — a documented
+# constant, not an identifying address, so it is allowed.
+_PRIVATE_IP='(^|[^0-9.A-Za-z.])((10\.(?!0\.2\.)[0-9]{1,3}|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.[0-9]{1,3}\.[0-9]{1,3})(:[0-9]+)?([^0-9.A-Za-z]|$)'
+_ENDPOINT_OK='relay\.example\.com|localhost|127\.0\.0\.1|\[::1\]|\$\{'
+_DSH_SETTINGS="${DSH_HOME:-$HOME/.dsh}/settings.yaml"
+REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+is_exempt() {
+  case "$1" in
+    scripts/git-hooks/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# live_hosts — R5 oracle: every host the real config talks to. Empty when the
+# live config is absent (CI / fresh clone): rules R1-R4 still apply.
+live_hosts() {
+  [ -r "$_DSH_SETTINGS" ] || return 0
+  grep -oE 'https?://[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}' "$_DSH_SETTINGS" 2>/dev/null \
+    | sed -E 's|https?://||' | sort -u || true
+}
+
+# scan_content <path> <content> <live-hosts> -> findings, returns 1 if any
+scan_content() {
+  local file="$1" content="$2" hosts="$3" rc=0 hit
+
+  hit=$(printf '%s' "$content" | grep -nE "$_SECRETS" 2>/dev/null | cut -d: -f1 | head -3 || true)
+  if [ -n "$hit" ]; then echo "R1 secret-token $file"; printf '%s\n' "$hit" | sed 's/^/    line /'; rc=1; fi
+
+  hit=$(printf '%s' "$content" | grep -nP "$_PRIVATE_IP" 2>/dev/null | cut -d: -f1 | head -3 || true)
+  if [ -n "$hit" ]; then echo "R2 private-ip $file"; printf '%s\n' "$hit" | sed 's/^/    line /'; rc=1; fi
+
+  hit=$(printf '%s' "$content" | grep -nE "$_HOME_PATH" 2>/dev/null | grep -vF "$_HOME_ALLOW" | cut -d: -f1 | head -3 || true)
+  if [ -n "$hit" ]; then echo "R3 absolute-home-path $file"; printf '%s\n' "$hit" | sed 's/^/    line /'; rc=1; fi
+
+  hit=$(printf '%s' "$content" | grep -nE "$_FORBIDDEN_HOSTS" 2>/dev/null | cut -d: -f1 | head -3 || true)
+  if [ -n "$hit" ]; then echo "R4 known-infra-host $file"; printf '%s\n' "$hit" | sed 's/^/    line /'; rc=1; fi
+
+  if [ -n "$hosts" ]; then
+    while IFS= read -r h; do
+      [ -z "$h" ] && continue
+      # IPs are matched as compact strings: "192.168.1.139" must not hit
+      # "192.168.1.13" inside "192.168.1.139" of an unrelated line.
+      if printf '%s' "$h" | grep -qE '^[0-9.]+(:[0-9]+)?$'; then
+        hit=$(printf '%s' "$content" | grep -nF "$(printf '%s' "$h" | cut -d: -f1)" 2>/dev/null \
+              | awk -F: '{print $1}' | head -3 || true)
+        # отбрасываем совпадения, где IP — префикс более длинного адреса
+        hit=$(printf '%s' "$hit" | while read -r ln; do
+                line=$(printf '%s' "$content" | sed -n "${ln}p")
+                printf '%s' "$line" | grep -qE "(^|[^0-9])\$(printf '%s' "$h" | sed 's/[.]/\\./g')([^0-9]|\$)" && echo "$ln"
+              done | head -3)
+      else
+        hit=$(printf '%s' "$content" | grep -nFi "$h" 2>/dev/null | cut -d: -f1 | head -3 || true)
+      fi
+      if [ -n "$hit" ]; then echo "R5 live-config-host $file"; printf '%s\n' "$hit" | sed 's/^/    line /'; rc=1; fi
+    done <<< "$hosts"
+  fi
+
+  case "$file" in
+    *.example)
+      hit=$(printf '%s' "$content" | grep -nEi '^[[:space:]]*(baseURL|baseUrl|url|endpoint|host)[[:space:]]*:' \
+            | grep -vE "$_ENDPOINT_OK" | cut -d: -f1 | head -3 || true)
+      if [ -n "$hit" ]; then echo "R6 example-endpoint $file"; printf '%s\n' "$hit" | sed 's/^/    line /'; rc=1; fi
+      ;;
+  esac
+
+  case "$file" in
+    */settings.yaml.example)
+      # Model ids and the default model are a fingerprint of the real provider
+      # catalog — they must be masked, exactly like keys and baseURLs.
+      # Маска допустима и голым ***, и в кавычках ("***"), и как ${ENV}.
+      # Значение = то, что после id:/model:, без кавычек; всё прочее — утечка.
+      # Значение после id:/model: (кавычки — часть маски, не значения).
+      hit=$(printf '%s' "$content" | grep -nE '^[[:space:]]*(-[[:space:]]*)?(id|model)[[:space:]]*:[[:space:]]*' | grep -vE ':[[:space:]]*"?\*\*\*"?[[:space:]]*$|:[[:space:]]*\$\{' | cut -d: -f1 | head -5 || true)
+      if [ -n "$hit" ]; then echo "R7 example-model-catalog $file"; printf '%s\n' "$hit" | sed 's/^/    line /'; rc=1; fi
+      ;;
+  esac
+
+  return $rc
+}
+
+mode="staged"
+[ "${1:-}" = "--all" ] && mode="all"
+# --paths <dir>...: проверить файлы на диске (для sync-stack до коммита).
+path_mode=""
+[ "${1:-}" = "--paths" ] && { mode="paths"; shift; path_mode="$*"; }
+hosts="$(live_hosts)"
+blocked=0
+
+if [ "$mode" = "paths" ]; then
+  scanned=0
+  for root in $path_mode; do
+    while IFS= read -r file; do
+      [ -f "$file" ] || continue
+      is_exempt "$file" && continue
+      scanned=$((scanned + 1))
+      scan_content "$file" "$(tr -d '\000' < "$file")" "$hosts" || blocked=1
+    # tracked + untracked (но не ignored): новые файлы тоже проверяем
+    done < <(git -C "$REPO_ROOT" ls-files -co --exclude-standard -- "$root" 2>/dev/null \
+               || find "$root" -type f 2>/dev/null)
+  done
+  if [ "$blocked" -eq 0 ]; then
+    echo "security-audit(paths): OK — no findings across $scanned file(s)"
+  else
+    echo "" >&2
+    echo "security-audit(paths): findings above — fix before publishing." >&2
+  fi
+  exit "$blocked"
+fi
+
+if [ "$mode" = "all" ]; then
+  scanned=0
+  while IFS= read -r file; do
+    [ -f "$file" ] || continue
+    is_exempt "$file" && continue
+    scanned=$((scanned + 1))
+    scan_content "$file" "$(tr -d '\000' < "$file")" "$hosts" || blocked=1
+  done < <(git ls-files)
+  if [ "$blocked" -eq 0 ]; then
+    echo "security-audit: OK — no findings across $scanned tracked files"
+    [ -n "$hosts" ] && echo "security-audit: live-config oracle active ($(printf '%s\n' "$hosts" | wc -l | tr -d ' ') host(s))"
+  else
+    echo "" >&2
+    echo "security-audit: findings above — fix before publishing." >&2
+  fi
+  exit "$blocked"
+fi
+
+staged_files=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null || true)
+
+# Commit message itself is publishable content (git log --oneline).
+# scan_content отдаёт "R<id> <label> <file>\n    line <n>"; для сообщения
+# line не нужен.
+msg_file=$(git rev-parse --git-path COMMIT_EDITMSG 2>/dev/null || true)
+if [ -n "$msg_file" ] && [ -f "$msg_file" ] && [ "$mode" = "staged" ]; then
+  msg=$(grep -vE '^\s*#' "$msg_file" 2>/dev/null || true)
+  if [ -n "$msg" ] && ! scan_content "COMMIT_EDITMSG" "$msg" "$hosts" >/dev/null 2>&1; then
+    echo "R8 commit-message: сообщение содержит секрет/хост/абсолютный путь" >&2
+    echo "Commit aborted: fix the commit message." >&2
+    exit 1
+  fi
+fi
+
+[ -z "$staged_files" ] && exit 0
+
+while IFS= read -r file; do
+  is_exempt "$file" && continue
+  # Read staged blob content (not working-tree, which may differ).
+  content=$(git show ":$file" 2>/dev/null | tr -d '\000' || true)
+  [ -z "$content" ] && continue
+  scan_content "$file" "$content" "$hosts" || blocked=1
+done <<< "$staged_files"
+
+if [ "$blocked" -ne 0 ]; then
+  echo "" >&2
+  echo "Commit aborted: sensitive values detected in staged files." >&2
+  echo "Fix the flagged lines or remove the files from staging." >&2
+  echo "Re-run: scripts/git-hooks/pre-commit --all" >&2
+  exit 1
+fi
+
+exit 0

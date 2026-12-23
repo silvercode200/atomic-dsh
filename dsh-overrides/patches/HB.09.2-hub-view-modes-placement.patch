@@ -1,0 +1,152 @@
+# Goal:      HB.09.2 — плумбинг настроек для новых режимов: `subagentView`
+#            получает опцию `mixed` (с превью), добавлен select
+#            `agentRowPlacement` (below | above); enum-ключи валидируются в
+#            схеме (Schema.union) и нормализуются в prefs; demo-превью для
+#            обоих полей в SettingsExamples.
+# Family:    HB.09
+# Status:    live
+# Files:     lib/types/components/hubSettings.js,
+#            lib/types/components/SettingsExamples.js,
+#            lib/types/tuiDisplayPrefs.js,
+#            lib/types/dsh-adapter/plugin.js
+# Marker:    DSH-HUB-VIEW-MODES-PLACEMENT
+# Evidence:  node --test tests/hub-subagent-agentrow.test.mjs → 0 fail; спека
+#            .claude/handoff/20261102/SPEC-LAYOUT-BATCH2.md разделы C2, D1.
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-LAYOUT-BOTTOM-20261102, батч-2)
+
+--- a/lib/types/components/hubSettings.js
++++ b/lib/types/components/hubSettings.js
+@@ -346,18 +346,20 @@
+             // replacing the old plain boolean. `subagentRows` (below) stays for
+             // back-compat / the cycle, but the picker owns `subagentView`.
+             {
++                // DSH-HUB-VIEW-MODES-PLACEMENT (dsh-overrides HB.09.2).
+                 path: ['statusBar', 'subagentView'],
+                 label: 'Subagent strip view',
+                 kind: 'select',
+                 group: 'status-bar',
+                 demo: 'subagentView',
+-                demoLines: 4,
++                demoLines: 5,
+                 options: [
+                     { value: 'todos', label: 'todos (tree + ◐ rows)' },
+                     { value: 'cards', label: 'cards (1 row per agent)' },
++                    { value: 'mixed', label: 'mixed (tree + agent meta)' },
+                     { value: 'fold', label: 'fold (collapsed preview)' },
+                 ],
+-                hint: 'The subagent strip above the input. todos — the todo tree with mirrored ◐ rows; cards — one FIXED row per live subagent (long text clipped by width); fold — the collapsed 1-line preview. Also cycled with ctrl+q.',
++                hint: 'The subagent strip above the input. todos — the todo tree with mirrored ◐ rows; cards — one FIXED row per live subagent (long text clipped by width); mixed — the tree PLUS each agent\'s done/total · duration · Nkt meta on its node; fold — the collapsed 1-line preview. Also cycled with ctrl+q.',
+             },
+             {
+                 path: ['statusBar', 'subagentRows'],
+@@ -382,6 +384,20 @@
+                 ],
+                 hint: 'The line under the input narrating the main agent plan. compact keeps a fixed 1 row (no reflow on a multi-step plan); expanded shows every step. Default compact. Hotkey alt+p toggles it.',
+             },
++            // dsh-overrides CH.08.2: where the main-agent row sits.
++            {
++                path: ['statusBar', 'agentRowPlacement'],
++                label: 'Main-agent row position',
++                kind: 'select',
++                group: 'status-bar',
++                demo: 'agentRowPlacement',
++                demoLines: 3,
++                options: [
++                    { value: 'below', label: 'below (under the input)' },
++                    { value: 'above', label: 'above (over the input, with the strip)' },
++                ],
++                hint: 'Where the main-agent row sits relative to the input frame: below (default) puts it under the input beside the status line; above groups it with the subagent strip over the input.',
++            },
+             {
+                 path: ['statusBar', 'subagentAutoExpand'],
+                 label: 'Subagent auto-expand',
+--- a/lib/types/components/SettingsExamples.js
++++ b/lib/types/components/SettingsExamples.js
+@@ -240,12 +240,24 @@
+  * preview cannot drift from the palette/behaviour of the real strip.
+  */
+ function SubagentViewExample({ value }) {
+-    const mode = value === 'cards' || value === 'fold' ? value : 'todos';
++    const mode = value === 'cards' || value === 'mixed' || value === 'fold' ? value : 'todos';
+     const examples = viewModeExamples();
+     const lines = examples[mode] ?? [];
+     return (_jsx(Box, { flexDirection: 'column', children: lines.map((text, index) => (_jsx(Box, { height: 1, overflow: 'hidden', children: _jsx(Text, { dimColor: mode !== 'cards', wrap: 'truncate-end', children: text || ' ' }) }, index))) }));
+ }
+ /**
++ * dsh-overrides CH.08.2: the main-agent row POSITION demo — below (under the
++ * input, beside the status line) vs above (grouped with the subagent strip
++ * over the input). Static frames; the real stack is described in the hint.
++ */
++function AgentRowPlacementExample({ value }) {
++    const above = value === 'above';
++    const lines = above
++        ? ['❯ step 1/3', '◐ explorer · 2/3 · 4s', '  ─── input ───']
++        : ['  ─── input ───', '  status line', '❯ step 1/3'];
++    return (_jsx(Box, { flexDirection: 'column', children: lines.map((text, index) => (_jsx(Box, { height: 1, overflow: 'hidden', children: _jsx(Text, { dimColor: text.startsWith('  ─'), wrap: 'truncate-end', children: text }) }, index))) }));
++}
++/**
+  * dsh-overrides CH.08: the main-agent row demo — compact (one clipped line) vs
+  * expanded (one line per plan step).
+  */
+@@ -279,6 +291,7 @@
+     subagentAutoExpand: SubagentAutoExpandExample,
+     subagentView: SubagentViewExample,
+     agentRowMode: AgentRowModeExample,
++    agentRowPlacement: AgentRowPlacementExample,
+ };
+ // ── Effect demos (STATIC — honest glyph imitations, no animation clock) ────
+ /**
+--- a/lib/types/tuiDisplayPrefs.js
++++ b/lib/types/tuiDisplayPrefs.js
+@@ -53,14 +53,18 @@
+     subagentRows: true,
+     subagentAutoExpand: true,
+     // dsh-overrides CH.08: the preferred subagent STRIP view, chosen in the
+-    // /settings hub from labelled previews: todos | cards | fold. `subagentRows`
+-    // above keeps the todos/cards split for back-compat; `subagentView` is the
+-    // explicit three-way choice the picker owns. Default todos.
++    // /settings hub from labelled previews: todos | cards | mixed | fold.
++    // `subagentRows` above keeps the todos/cards split for back-compat;
++    // `subagentView` is the explicit choice the picker owns. `mixed` adds the
++    // card metadata to the todo tree. Default todos.
+     subagentView: 'todos',
+     // dsh-overrides CH.08: the main-agent row under the input. `compact` is a
+     // fixed single row; `expanded` grows to the plan step count. Default is
+     // compact — a multi-step plan must not reflow the layout on arrival.
+     agentRowMode: 'compact',
++    // dsh-overrides CH.08.2: where the main-agent row sits — `below` (under the
++    // input, default) or `above` (grouped with the subagent strip over it).
++    agentRowPlacement: 'below',
+ })
+ const TOOL_BACKGROUNDS = new Set(['none', 'subtle', 'strong']);
+ const SCROLL_GUTTERS = new Set(['timeline', 'scrollbar', 'hidden']);
+@@ -97,9 +101,12 @@
+         // dsh-overrides CH.08: agentRowMode is an enum (compact|expanded).
+         else if (key === 'agentRowMode')
+             normalized[key] = input[key] === 'expanded' ? 'expanded' : 'compact';
+-        // dsh-overrides CH.08: subagentView is an enum (todos|cards|fold).
++        // dsh-overrides CH.08: subagentView is an enum (todos|cards|mixed|fold).
+         else if (key === 'subagentView')
+-            normalized[key] = (input[key] === 'cards' || input[key] === 'fold') ? input[key] : 'todos';
++            normalized[key] = (input[key] === 'cards' || input[key] === 'mixed' || input[key] === 'fold') ? input[key] : 'todos';
++        // dsh-overrides CH.08.2: agentRowPlacement is an enum (below|above).
++        else if (key === 'agentRowPlacement')
++            normalized[key] = input[key] === 'above' ? 'above' : 'below';
+     }
+     return normalized;
+ }
+--- a/lib/types/dsh-adapter/plugin.js
++++ b/lib/types/dsh-adapter/plugin.js
+@@ -578,8 +578,10 @@
+                 // dsh-overrides CH.08: the subagent strip view enum and the
+                 // main-agent row mode enum. Schema.union (not Schema.literal —
+                 // this schemastery has no literal()).
+-                subagentView: Schema.union(['todos', 'cards', 'fold']).default(DEFAULT_STATUS_BAR.subagentView),
++                subagentView: Schema.union(['todos', 'cards', 'mixed', 'fold']).default(DEFAULT_STATUS_BAR.subagentView),
+                 agentRowMode: Schema.union(['compact', 'expanded']).default(DEFAULT_STATUS_BAR.agentRowMode),
++                // dsh-overrides CH.08.2: where the main-agent row sits.
++                agentRowPlacement: Schema.union(['below', 'above']).default(DEFAULT_STATUS_BAR.agentRowPlacement),
+             }).default({ ...DEFAULT_STATUS_BAR }),
+             // Header pixel whale art; on unless settings.yaml says otherwise.
+             whale: Schema.boolean().default(true),

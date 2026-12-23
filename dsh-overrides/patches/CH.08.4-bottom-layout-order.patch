@@ -1,0 +1,73 @@
+# Goal:      CH.08.4 — нижний стек в правильном порядке: поле ввода → статус-бар
+#            (БЕЗ зазора) → полоса основного агента. Полоса больше НЕ дублирует
+#            текст todo-дерева: compact-подпись = `step k/n` без текста шага.
+# Family:    CH.08
+# Status:    live
+# Files:     lib/types/components/Chat/bottomLayout.js,
+#            lib/types/screens/Chat.js
+# Marker:    DSH-BOTTOM-LAYOUT-ORDER
+# Evidence:  node --check на оба .js; node --test tests/bottom-layout.test.mjs → 0 fail
+# Upstream:  not-applicable
+# Added:     2026-11-03
+#
+# База: левая сторона = pristine + CH.08.1 + CH.08.2 (патч серии CH.08.2 стоит
+# ДО CH.08.4, поэтому его правая сторона — вход этого патча). Порядок серии:
+# ... CH.08.1 → CH.08.2 → CH.08.3 → ... → CH.08.4 (в конце PATCH-SERIES).
+
+--- a/lib/types/components/Chat/bottomLayout.js
++++ b/lib/types/components/Chat/bottomLayout.js
+@@ -91,16 +91,20 @@
++// DSH-BOTTOM-LAYOUT-ORDER (dsh-overrides CH.08.4): below = under the status bar; compact drops the step text (the tree shows it).
+ /**
+  * The compact one-line label for the main-agent row.
+  *
+- * A compact row never wraps: the plan is summarized as `step k/n` (1-based)
+- * plus the current step text, and the caller truncates by budget. With no
+- * steps the row shows the idle label.
++ * A compact row never wraps: the plan is summarized as `step k/n` (1-based).
++ * The active step text is a duplicate of the GoalTodoPanel tree, so it is
++ * omitted by default and shown only when `withStepText` is set. With no steps
++ * the row shows the idle label.
+  *
+  * @param {{steps?: string[], currentIndex?: number, label?: string}} plan -
+  *   Plan description (a list of step strings and the active step).
+  * @param {string} [idleLabel] - Text used when there is no active plan.
++ * @param {{withStepText?: boolean}} [options] - `withStepText` appends the
++ *   active step text after ` · ` (off by default: the tree already shows it).
+  * @returns {string} The one-line compact text.
+  */
+-export function compactAgentRowText(plan, idleLabel = '') {
++export function compactAgentRowText(plan, idleLabel = '', options = {}) {
+     const steps = Array.isArray(plan?.steps) ? plan.steps : [];
+     if (steps.length === 0)
+         return idleLabel;
+@@ -108,7 +111,10 @@
+     const index = Number.isFinite(rawIndex)
+         ? Math.min(Math.max(Math.trunc(rawIndex), 0), steps.length - 1)
+         : 0;
+-    return `step ${index + 1}/${steps.length} · ${steps[index] ?? ''}`;
++    const counter = `step ${index + 1}/${steps.length}`;
++    if (options?.withStepText)
++        return `${counter} · ${steps[index] ?? ''}`;
++    return counter;
+ }
+
+ /**
+--- a/lib/types/screens/Chat.js
++++ b/lib/types/screens/Chat.js
+@@ -3670,13 +3670,13 @@
+                         // clock and shifting every row-count layout invariant.
+                         channel.agentViewRows !== undefined && backgroundAgentsNeedingInput > 0
+                             ? backgroundAgentsNeedingInput
+-                            : undefined, controllerRef: promptControllerRef })] })), agentRowPlacement === 'below' && adaptiveGap && _jsx(Box, { height: 1 }, 'agent-row-gap'), agentRowPlacement === 'below' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, statusRow: statusRow, statusActive: statusActive, wake: wakeBand === undefined
++                            : undefined, controllerRef: promptControllerRef })] })), _jsx(StatusLine, { channel: channel, selectionActive: selectionActive, helpOpen: helpOpen, fullscreen: fullscreen, statusRow: statusRow, statusActive: statusActive, wake: wakeBand === undefined
+                             ? undefined
+                             : {
+                                 band: wakeBand,
+                                 hint: trajectorySeen ? undefined : `${modLabel}t`,
+                                 tick: Math.floor(wakeTime / 120),
+-                            } }), dialogOverlayOpen && (_jsxs(OverlayAbove, { maxHeight: Math.max(terminalRows - 8, 1), children: [overlay.kind === 'thinking' && (_jsx(ThinkingToggle, { currentValue: thinkingVisible, focusIndex: overlay.focus, onPick: (index) => {
++                            } }), agentRowPlacement === 'below' && _jsx(MainAgentRow, { plan: mainAgentPlan, mode: agentRowMode, width: terminalColumns - 4, idleLabel: '' }), dialogOverlayOpen && (_jsxs(OverlayAbove, { maxHeight: Math.max(terminalRows - 8, 1), children: [overlay.kind === 'thinking' && (_jsx(ThinkingToggle, { currentValue: thinkingVisible, focusIndex: overlay.focus, onPick: (index) => {
+                                     // 点击行 = 设焦点 + 应用（与 Enter 同一条路径）
+                                     const visible = index === 0;
+                                     setThinkingVisible(visible);

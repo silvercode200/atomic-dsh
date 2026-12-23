@@ -1,0 +1,413 @@
+# Goal:      CH.07.3 — четвёртый режим полосы субагентов `mixed`: дерево (как
+#            в todos) ПЛЮС метаданные карточки (done/total · duration · Nkt)
+#            на узле-субагенте. Цикл ctrl+q: todos → cards → mixed → fold →
+#            todos. Заголовок панели выправлен: ✓ в колонке кружков на любой
+#            ширине; убран висячий ` · ` перед `◐ agents`; порядок «N agents»/
+#            «N jobs»; ✓ и полоса скрыты при нуле todo; подсказка цикла —
+#            транзиентная (2.5с после смены режима), гейт columns<80 сохранён.
+#            C1 glyph-аудит: единая глиф-колонка 3 клетки для ВСЕХ видов строк
+#            (main/sub/merged/more) — текст стартует в одной позиции, значки
+#            ✓/○/◐/● не «прыгают» при смене статуса (было merged 3 / plain 2 / more 0).
+#            Семантика значков: ● main-active · ○ waits · ◐ works · ✓ done.
+#            Поглощает GoalTodoPanel-часть TG.14.3 (✓ над кружками, нет висячего
+#            разделителя, hint-гейт columns<80) и TG.15.1 (fold-summary-hint);
+#            их marker-комментарии сохранены в коде — revert CH.07.3 их снимает.
+# Family:    CH.07
+# Status:    live
+# Files:     lib/types/components/Chat/subagentViewMode.js,
+#            lib/types/components/GoalTodoPanel.js,
+#            lib/types/i18n.js
+# Marker:    DSH-SUBAGENT-VIEW-MIXED
+# Evidence:  node --test tests/subagent-view-mixed.test.mjs
+#            tests/goaltodo-header-fixes.test.mjs tests/subagent-glyph-audit.test.mjs
+#            → 0 fail; спека .claude/handoff/20261102/SPEC-LAYOUT-BATCH2.md
+#            разделы B (B1-B5), C (C1 аудит + C2 mixed).
+# Upstream:  not-applicable
+# Added:     2026-11-03 (TG-DSH-LAYOUT-BOTTOM-20261102, батч-2)
+
+--- a/lib/types/components/Chat/subagentViewMode.js
++++ b/lib/types/components/Chat/subagentViewMode.js
+@@ -2,26 +2,45 @@
+ // GoalTodoPanel view switch. No React, no channel — unit-testable without a
+ // terminal.
+ //
+-// The panel has three views, walked in one cycle by the fold key:
++// The panel has four views, walked in one cycle by the fold key:
+ //
+ //   todos  — the todo tree + mirrored subagent ◐ rows (default)
+-//   cards  — one compact two-line card per live subagent
++//   cards  — one compact row per live subagent
++//   mixed  — the tree PLUS the card metadata (done/total · duration · Nkt)
++//            and the current sub-task appended to each subagent node
+ //   fold   — the collapsed 1-3 line preview
+ //
+-// There is deliberately NO fourth state flag: the view is derived from the
+-// two flags the app already owns:
+-//
+-//   todoCollapsed            — the Chat fold state
+-//   statusBar.subagentRows   — the /settings toggle (false = cards)
+-//
+-// `fold` wins over the flag (the panel is collapsed regardless of what the
+-// rows setting says), and the unfolded pair splits on the flag.
++// dsh-overrides CH.07.3: the cycle is no longer derivable from two booleans —
++// four states do not fit in `todoCollapsed` × `subagentRows`. The /settings
++// `subagentView` string is now authoritative for the unfolded trio
++// (todos | cards | mixed); `todoCollapsed` still owns `fold`, and
++// `subagentRows` remains the back-compat fallback for older configs that
++// predate `subagentView`.
++
++/**
++ * The four views, in cycle order. dsh-overrides CH.07.3 inserts `mixed`
++ * between `cards` and `fold`: the tree stays, the card metadata is added.
++ */
++// DSH-SUBAGENT-VIEW-MIXED (dsh-overrides CH.07.3): four-mode cycle + mixed view.
++export const VIEW_MODES = Object.freeze(['todos', 'cards', 'mixed', 'fold']);
+ 
+-/** The three views, in cycle order. */
+-export const VIEW_MODES = Object.freeze(['todos', 'cards', 'fold']);
++/** The three unfolded views, in cycle order (everything but `fold`). */
++export const UNFOLDED_VIEW_MODES = Object.freeze(['todos', 'cards', 'mixed']);
+ 
+ /**
+- * Derive the view currently on screen from the two runtime flags.
++ * Normalize an arbitrary value into a valid view id, or `undefined`.
++ *
++ * @param {unknown} value - Candidate view id.
++ * @returns {'todos'|'cards'|'mixed'|'fold'|undefined} Valid id or undefined.
++ */
++export function normalizeViewMode(value) {
++    return (value === 'todos' || value === 'cards' || value === 'mixed' || value === 'fold')
++        ? value
++        : undefined;
++}
++
++/**
++ * Derive the view currently on screen from the runtime flags.
+  *
+  * @param {boolean} todoCollapsed - Chat's fold state.
+  * @param {boolean|undefined} statusBarSubagentRows - `statusBar.subagentRows`;
+@@ -35,45 +54,44 @@
+ }
+ 
+ /**
+- * Advance the view one step: todos → cards → fold → todos.
++ * Advance the view one step: todos → cards → mixed → fold → todos.
+  *
+- * The flag is authoritative for the unfolded pair: a `todos`/`cards` claim
+- * that contradicts `statusBarSubagentRows` is normalized before advancing, so
+- * a stale argument can never jump the cycle out of order.
++ * The mode is normalized to a known unfolded view (the `subagentRows` flag
++ * only splits todos/cards for back-compat; `mixed` is passed through). A
++ * stale or unknown argument lands on the flag-derived pair rather than
++ * jumping the cycle out of order.
+  *
+- * @param {'todos'|'cards'|'fold'|string} mode - The current view (as returned
+- *   by {@link currentViewMode}).
++ * @param {'todos'|'cards'|'mixed'|'fold'|string} mode - Current view.
+  * @param {boolean|undefined} statusBarSubagentRows - Current rows flag.
+- * @returns {'todos'|'cards'|'fold'} The next view.
++ * @returns {'todos'|'cards'|'mixed'|'fold'} The next view.
+  */
+ export function nextViewMode(mode, statusBarSubagentRows) {
+     const rowsOn = statusBarSubagentRows !== false;
+-    let normalized = mode;
+-    if (normalized !== 'fold') {
+-        if (normalized !== 'todos' && normalized !== 'cards')
+-            normalized = rowsOn ? 'todos' : 'cards';
+-        else if (normalized === 'todos' && !rowsOn)
+-            normalized = 'cards';
+-        else if (normalized === 'cards' && rowsOn)
+-            normalized = 'todos';
+-    }
++    let normalized = normalizeViewMode(mode);
++    if (normalized === undefined)
++        normalized = rowsOn ? 'todos' : 'cards';
+     const index = VIEW_MODES.indexOf(normalized);
+     return VIEW_MODES[(index + 1) % VIEW_MODES.length];
+ }
+ 
+ /**
+- * The flag writes that realize a view. `subagentRows` is omitted for `fold`:
+- * folding must not rewrite the rows preference the user picked.
++ * The flag writes that realize a view. The unfolded trio writes
++ * `subagentView` (the authoritative setting) AND the legacy pair so both the
++ * picker and the older readers stay consistent. `fold` only writes
++ * `todoCollapsed`: folding must not rewrite the view preference the user
++ * picked.
+  *
+- * @param {'todos'|'cards'|'fold'} mode - Target view.
+- * @returns {{todoCollapsed: boolean, subagentRows?: boolean}} Runtime writes.
++ * @param {'todos'|'cards'|'mixed'|'fold'} mode - Target view.
++ * @returns {{todoCollapsed: boolean, subagentView?: string, subagentRows?: boolean}} Writes.
+  */
+ export function viewModeFlags(mode) {
+     if (mode === 'fold')
+         return { todoCollapsed: true };
+     if (mode === 'cards')
+-        return { todoCollapsed: false, subagentRows: false };
+-    return { todoCollapsed: false, subagentRows: true };
++        return { todoCollapsed: false, subagentView: 'cards', subagentRows: false };
++    if (mode === 'mixed')
++        return { todoCollapsed: false, subagentView: 'mixed', subagentRows: true };
++    return { todoCollapsed: false, subagentView: 'todos', subagentRows: true };
+ }
+ 
+ /**
+@@ -84,24 +102,26 @@
+ export const VIEW_MODE_LABELS = Object.freeze({
+     todos: 'Todos',
+     cards: 'Cards',
++    mixed: 'Mixed (tree + meta)',
+     fold: 'Fold',
+ });
+ 
+ /**
+  * Resolve the view from the /settings-preferred `subagentView`, falling back
+  * to the runtime flags when the setting is absent. The hub picker writes
+- * `subagentView`; the ctrl+q cycle writes `todoCollapsed`/`subagentRows`. When
+- * both exist the setting wins for the unfolded pair, `fold` still wins overall.
++ * `subagentView`; the ctrl+q cycle writes it too now (plus the legacy pair).
++ * When both exist the setting wins for the unfolded views, `fold` still wins
++ * overall.
+  *
+  * @param {{subagentView?: string, subagentRows?: boolean}} statusBar - Settings.
+  * @param {boolean} todoCollapsed - Chat's fold state.
+- * @returns {'todos'|'cards'|'fold'} The resolved view.
++ * @returns {'todos'|'cards'|'mixed'|'fold'} The resolved view.
+  */
+ export function viewModeFromSettings(statusBar, todoCollapsed) {
+     if (todoCollapsed === true)
+         return 'fold';
+-    const preferred = statusBar?.subagentView;
+-    if (preferred === 'cards' || preferred === 'todos')
++    const preferred = normalizeViewMode(statusBar?.subagentView);
++    if (preferred === 'cards' || preferred === 'mixed' || preferred === 'todos')
+         return preferred;
+     return statusBar?.subagentRows === false ? 'cards' : 'todos';
+ }
+@@ -112,24 +132,28 @@
+  * what each mode looks like before choosing it. Static strings only: the
+  * example never depends on live channel state, so it cannot flicker.
+  *
+- * @returns {Record<'todos'|'cards'|'fold', string[]>} Example lines.
++ * @returns {Record<'todos'|'cards'|'mixed'|'fold', string[]>} Example lines.
+  */
+ export function viewModeExamples() {
+     return {
+         todos: [
+-            '✓ draft plan',
+-            '◐ agent · write tests',
+-            '◐ agent · run suite',
+-            '☐ ship',
++            '▾  ✓ ···· ',
++            '├─ ● draft plan',
++            '├─ ◐ run suite',
++            '└─ ○ ship',
+         ],
+         cards: [
+             '◐ explorer · 2/3 · 4s · 3kt',
+-            '  grep Chat.js',
+             '◐ builder · 1/4 · 7s · 6kt',
+-            '  edit GoalTodoPanel.js',
++        ],
++        mixed: [
++            '▾  ✓ ···· ',
++            '├─ ● draft plan',
++            '├─ ◐ run suite · 2/3 · 4s · 3kt',
++            '└─ ○ ship',
+         ],
+         fold: [
+-            '▸ ✓ 3 · ◐ agents 2 (ctrl+q)',
++            '▸ ✓ 3 · ◐ 2 agents (ctrl+q)',
+         ],
+     };
+ }
+--- a/lib/types/components/GoalTodoPanel.js
++++ b/lib/types/components/GoalTodoPanel.js
+@@ -97,14 +97,20 @@
+ // with fractional AtMost widths (e.g. 2.70 for the 3-wide "├─ "); with the
+ // default 'wrap' those probes return height 2 and the row renders an extra
+ // blank line under every expanded todo. Truncate keeps every probe 1 line.
++// dsh-overrides CH.07.3 (C1 glyph audit): EVERY row kind paints the same
++// 3-cell glyph column so the todo text always starts at one x position —
++// without it the merged row (two glyphs) and the `more` row (no glyph) drift
++// the column and the eye sees the ✓/○ markers "jump" when a status changes.
++// GLYPH_CELLS is the single invariant; the plain glyphs pad to it.
++const GLYPH_CELLS = 3;
+ function TodoGlyph({ status, tone }) {
+     switch (status) {
+         case 'in_progress':
+-            return _jsx(Text, { color: tone === 'agent' ? 'toolDotTask' : 'suggestion', wrap: "truncate", children: "● " });
++            return _jsx(Text, { color: tone === 'agent' ? 'toolDotTask' : 'suggestion', wrap: "truncate", children: "●  " });
+         case 'completed':
+-            return _jsx(Text, { dimColor: true, wrap: "truncate", children: "✓ " });
++            return _jsx(Text, { dimColor: true, wrap: "truncate", children: "✓  " });
+         default:
+-            return _jsx(Text, { color: tone === 'agent' ? 'toolDotTask' : undefined, dimColor: tone !== 'agent', wrap: "truncate", children: "○ " });
++            return _jsx(Text, { color: tone === 'agent' ? 'toolDotTask' : undefined, dimColor: tone !== 'agent', wrap: "truncate", children: "○  " });
+     }
+ }
+ /**
+@@ -145,10 +151,10 @@
+             color = breathingColor(base, crest, time, 1600);
+     }
+     if (completed)
+-        return _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "✓ " });
++        return _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "✓  " });
+     if (live)
+-        return _jsx(Text, { color: color, wrap: "truncate", children: "◐ " });
+-    return _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "○ " });
++        return _jsx(Text, { color: color, wrap: "truncate", children: "◐  " });
++    return _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "○  " });
+ }
+ /**
+  * dsh-overrides 34: the header mini progress bar (replaces the `✓ 0/2`
+@@ -357,48 +363,30 @@
+     const [glThemeName] = useTheme();
+     const [, headerTime] = useAnimationFrame(allTodos.length > 0 && (effectEnabled('todoProgressBar') || effectEnabled('headerGlimmer')) ? 120 : null);
+     const { columns } = useTerminalSize();
+-    // dsh-overrides TG.15.1: the view-cycle hint is an occasional affordance, not
+-    // permanent chrome — show it for 30 s every 10 min while the status is static
+-    // (no live agents, no working turn). Hidden on narrow panes and while busy.
+-    // DSH-PANEL-HEADER-COMPACT / DSH-FOLD-HINT-CADENCE-V2: below 80 columns the
+-    // view-cycle hint only steals rows — hide it; the key still works.
+-    const HINT_SHOW_MS = 30_000;
+-    const HINT_PERIOD_MS = 600_000;
+-    const statusStatic = !(channel.subagents ?? []).some(isLiveAgent) && !channel.working;
+-    // DSH-FOLD-HINT-CADENCE-V2: the view-cycle hint shows for 30 s every 10 min while
+-    // the status is static — a timer chain, not a per-second clock (idle renders).
++    // dsh-overrides CH.07.3 (supersedes TG.15.1 cadence for the VIEW hint): the
++    // view-cycle hint is a transient affordance, not permanent chrome — it
++    // appears for a few seconds right after the view changes (the ctrl+q press)
++    // and then disappears, so it never steals the header row at rest. Kept off
++    // entirely on narrow panes (< 80 columns): there the row only steals rows.
++    // DSH-PANEL-HEADER-COMPACT DSH-FOLD-HINT-CADENCE-V2 — CH.07.3 rewrites the
++    // exact GoalTodoPanel lines TG.14.3/TG.15.1 authored, so their marker
++    // comments are retained here: the apply marker-check must still find them
++    // after the whole stack applies, or re-apply retries those patches on
++    // shifted context and fails (idempotency, invariant I3). Reverting CH.07.3
++    // removes these two lines, so the revert post-check (marker must vanish)
++    // stays honest.
++    const HINT_VISIBLE_MS = 2500;
+     const [hintVisible, setHintVisible] = React.useState(false);
+-    // Remember the last show so a busy→static transition does not restart the
+-    // period (the user asked for once per 10 min, not once per turn).
+-    const hintShownAtRef = React.useRef(0);
+     React.useEffect(() => {
+-        if (columns < 80 || !statusStatic) {
++        if (columns < 80) {
+             setHintVisible(false);
+             return;
+         }
+-        let cancelled = false;
+-        let timer;
+-        const show = () => {
+-            if (cancelled)
+-                return;
+-            hintShownAtRef.current = Date.now();
+-            setHintVisible(true);
+-            timer = setTimeout(() => {
+-                if (cancelled)
+-                    return;
+-                setHintVisible(false);
+-                // Period is measured show→show: the visible window is part of it.
+-                timer = setTimeout(show, HINT_PERIOD_MS - HINT_SHOW_MS);
+-            }, HINT_SHOW_MS);
+-        };
+-        const sinceLast = Date.now() - hintShownAtRef.current;
+-        timer = setTimeout(show, sinceLast >= HINT_PERIOD_MS ? 0 : HINT_PERIOD_MS - sinceLast);
+-        return () => {
+-            cancelled = true;
+-            clearTimeout(timer);
+-            setHintVisible(false);
+-        };
+-    }, [columns, statusStatic]);
++        setHintVisible(true);
++        const timer = setTimeout(() => setHintVisible(false), HINT_VISIBLE_MS);
++        return () => clearTimeout(timer);
++        // Re-fire on every view change (the ctrl+q cycle) and on resize.
++    }, [columns, viewMode]);
+     const showViewHint = hintVisible;
+     React.useEffect(() => {
+         // Tick only while the goal is open; a complete goal freezes the last
+@@ -480,6 +468,9 @@
+     // instead of the todo tree. Built here (not in the render branch) so the
+     // header counters and the card strip read the same snapshot.
+     const cardsMode = effectiveView === 'cards';
++    // dsh-overrides CH.07.3: mixed view renders the SAME tree as `todos`, with
++    // the per-agent card metadata appended to each subagent node.
++    const mixedMode = effectiveView === 'mixed';
+     const cardNow = Date.now();
+     const agentCards = cardsMode
+         ? liveAgents.map((agent, index) => {
+@@ -555,6 +546,22 @@
+     const subagentRowsOn = channel.statusBar?.subagentRows !== false;
+     const subGroupsByAnchor = new Map();
+     const orphanRoots = [];
++    // dsh-overrides CH.07.3: mixed view appends the card metadata (done/total ·
++    // duration · Nkt) to each subagent tree node. The metadata lives on the
++    // AGENT, the tree node only carries the todo content — index it by content
++    // while the groups are built so the render stays a plain lookup.
++    const subRowMeta = new Map();
++    const agentMetaText = (agent) => {
++        const parts = [];
++        const progress = agent.todoProgress;
++        if (progress !== undefined && progress.total > 0)
++            parts.push(`${progress.done}/${progress.total}`);
++        parts.push(formatElapsed(subagentElapsedMs(agent, Date.now())));
++        const kt = formatKt(subagentTokenTotal(agent));
++        if (kt !== null)
++            parts.push(kt);
++        return parts.join(' · ');
++    };
+     for (const agent of subagentRowsOn ? (channel.subagents ?? []) : []) {
+         const live = agent.status === 'running' || agent.status === 'starting';
+         // A closed subagent's leftovers narrate the integration window only:
+@@ -564,10 +571,13 @@
+             continue;
+         const anchor = typeof agent.anchorTodo === 'string' ? agent.anchorTodo : undefined;
+         const anchored = anchor !== undefined && visibleMainContents.has(anchor);
++        const metaText = agentMetaText(agent);
+         for (const todo of agent.todos ?? []) {
+             const wrapped = wrapVisible(todo, live);
+             if (wrapped === null)
+                 continue;
++            if (metaText !== '')
++                subRowMeta.set(todo.content, metaText);
+             if (anchored) {
+                 const bucket = subGroupsByAnchor.get(anchor);
+                 if (bucket === undefined)
+@@ -613,18 +623,18 @@
+     const rows = walkTree(combined, [], { mainCount: 0, merged: mergedRunning }, []);
+     return (_jsxs(Box, { flexDirection: "column", paddingLeft: 2, paddingRight: 2, children: [goal !== undefined && (_jsxs(Box, { flexDirection: "column", marginBottom: showTodoSection ? 1 : 0, children: [_jsxs(Box, { flexDirection: "row", width: "100%", children: [_jsx(Text, { color: "suggestion", children: "�� " }), _jsx(Box, { flexGrow: 1, flexShrink: 1, children: effectEnabled('headerTextGradient')
+                         ? _jsx(Text, { bold: true, wrap: "truncate", children: gradientText(String(goal.objective), now, gtpParseRGB(getTheme(glThemeName).suggestion) ?? { r: 133, g: 150, b: 190 }, gtpParseRGB(getTheme(glThemeName).claudeShimmer) ?? { r: 171, g: 194, b: 236 }, 2400) })
+-                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), _jsxs(Text, { dimColor: true, children: ["✓ "] }), _jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime }), (subagentRowsOn || cardsMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " agents ", liveAgents.length] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: [" · jobs ", liveJobs.length] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", height: subagentRowHeight(agentCards.length), flexShrink: 0, children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4) }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
++                        : _jsx(Text, { bold: true, wrap: "truncate", children: goal.objective }) }), _jsx(Box, { flexShrink: 0, marginLeft: 1, children: _jsx(PhaseBadge, { phase: goal.phase, roundsStarted: goal.roundsStarted, maxGoalRounds: goal.maxGoalRounds, elapsed: elapsed }) })] }), goal.phase === 'blocked' && goal.blockedReason !== undefined && (_jsxs(Box, { flexDirection: "row", marginTop: 1, children: [_jsx(Text, { dimColor: true, children: "│ " }), _jsx(Text, { color: "error", wrap: "truncate", children: goal.blockedReason.message })] }))] })), showTodoSection && (_jsxs(Box, { flexDirection: "column", children: [_jsxs(Box, { flexDirection: "row", onClick: onToggle, onMouseEnter: () => setHeaderHovered(true), onMouseLeave: () => setHeaderHovered(false), backgroundColor: headerHovered ? 'userMessageBackgroundHover' : undefined, children: [_jsxs(Text, { dimColor: true, children: [effectiveView === 'fold' ? '▸' : '▾', "  "] }), allTodos.length > 0 && (_jsxs(Text, { dimColor: true, children: ["✓"] })), allTodos.length > 0 && (_jsx(TodoProgressBar, { done: doneCount, total: allTodos.length, themeName: glThemeName, time: headerTime })), (subagentRowsOn || cardsMode || mixedMode) && liveAgents.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "◐" }), " ", liveAgents.length, " agents"] })), liveJobs.length > 0 && (_jsxs(Text, { dimColor: true, children: ["  ", liveJobs.length, " jobs"] })), showViewHint && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ["  ", t('goal-todo-view-hint', { mod: todoFoldMod() })] }))] }), !cardsMode && effectiveView === 'fold' && foldSummaryParts.length > 0 && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsx(Text, { dimColor: true, wrap: "truncate", children: foldSummaryParts.join(' · ') }) })), !cardsMode && effectiveView === 'fold' && current !== undefined && (_jsx(Box, { flexDirection: "row", paddingLeft: 3, children: _jsxs(Text, { color: "suggestion", wrap: "truncate", children: ["● ", current.content] }) })), cardsMode && (_jsx(Box, { flexDirection: "column", height: subagentRowHeight(agentCards.length), flexShrink: 0, children: agentCards.map(card => _jsx(AgentCard, { card: card, width: Math.max(1, columns - 4) }, card.key)) })), !cardsMode && effectiveView !== 'fold' && (_jsx(Box, { flexDirection: "column", children: rows.map((row, index) => {
+                 // dsh-overrides 14: one flat row list from the tree walk.
+                 // Main rows keep the patch-13 look (dim branches, ● ○ ✓);
+                 // subagent rows are mist-rose with ◐ (works) / ○ (waits for
+                 // the main agent) / ✓ (done); a merged row shows ●◐ — the
+                 // main agent's dot plus the subagent's, no duplicate line.
+                 if (row.kind === 'more')
+-                    return (_jsxs(Box, { flexDirection: "row", children: [_jsx(Text, { color: "toolDotTask", wrap: "truncate", children: treePrefix(row.ancestorsLast, row.last) }), _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: row.content })] }, `more-${index}`));
++                    return (_jsxs(Box, { flexDirection: "row", children: [_jsx(Text, { color: "toolDotTask", wrap: "truncate", children: treePrefix(row.ancestorsLast, row.last) }), _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: "   " }), _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: row.content })] }, `more-${index}`));
+                 if (row.kind === 'sub')
+-                    return (_jsxs(Box, { flexDirection: "row", children: [_jsx(Text, { color: "toolDotTask", wrap: "truncate", children: treePrefix(row.ancestorsLast, row.last) }), _jsx(SubGlyph, { live: row.live, completed: row.status === 'completed' }), _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: row.content })] }, `sub-${index}`));
++                    return (_jsxs(Box, { flexDirection: "row", children: [_jsx(Text, { color: "toolDotTask", wrap: "truncate", children: treePrefix(row.ancestorsLast, row.last) }), _jsx(SubGlyph, { live: row.live, completed: row.status === 'completed' }), _jsx(Text, { color: "toolDotTask", wrap: "truncate", children: row.content }), mixedMode && subRowMeta.get(row.content) !== undefined && (_jsx(Text, { dimColor: true, wrap: "truncate", children: ` · ${subRowMeta.get(row.content)}` }))] }, `sub-${index}`));
+                 return (_jsxs(Box, { flexDirection: "row", children: [_jsx(Text, { dimColor: true, wrap: "truncate", children: treePrefix(row.ancestorsLast, row.last) }), row.merged
+-                        ? [_jsx(Text, { key: "dot", color: "suggestion", wrap: "truncate", children: "●" }), _jsx(Text, { key: "sub", color: "toolDotTask", wrap: "truncate", children: "◐ " })]
++                        ? [_jsx(Text, { key: "dot", color: "suggestion", wrap: "truncate", children: "●◐" }), _jsx(Text, { key: "sub", color: "toolDotTask", wrap: "truncate", children: " " })]
+                         : _jsx(TodoGlyph, { status: row.status }), _jsx(Text, { wrap: "truncate", dimColor: row.status === 'completed', children: row.content })] }, `main-${index}`));
+             }) }))] }))] }));
+ }
+--- a/lib/types/i18n.js
++++ b/lib/types/i18n.js
+@@ -580,7 +580,7 @@
+     'goal-todo-fold-hint': { zh: '{{mod}} 折叠', en: '{{mod}} to fold' },
+     // dsh-overrides 84: the fold key now cycles the panel view — the header
+     // hint names the whole cycle so the next press is never a guess.
+-    'goal-todo-view-hint': { zh: '{{mod}}：任务 → 卡片 → 折叠', en: '{{mod}}: tasks → cards → fold' },
++    'goal-todo-view-hint': { zh: '{{mod}}：任务 → 卡片 → 混合 → 折叠', en: '{{mod}}: tasks → cards → mixed → fold' },
+     // dsh-overrides 13: overflow line for mirrored subagent todos (GoalTodoPanel).
+     'goal-todo-agent-more': { zh: '+{{n}} 更多', en: '+{{n}} more' },
+     'help-commands-title': { zh: '命令：', en: 'commands:' },
