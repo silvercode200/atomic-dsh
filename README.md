@@ -47,22 +47,23 @@ Screenshots: 124×50 terminal, Colab VM, stack 144, fake model. GIF: 50×47 SOC 
 
 ## Install
 
+atomic-dsh is not published on npm yet (`https://registry.npmjs.org/atomic-dsh` returns 404). Install from source:
+
 ```bash
-npm i -g atomic-dsh && dsh-setup && dsh
+git clone https://github.com/silvercode200/atomic-dsh.git
+cd atomic-dsh
+bash scripts/build-package.sh
+npm pack && npm install -g ./atomic-dsh-0.10.0-beta.4-p144.tgz
+dsh-setup && dsh
 ```
+
+The build needs network access to the npm registry. `build-package.sh` downloads the pinned upstream packages (`@deepseek-ai/dsh@0.1.1-rc.2`, `@deepseek-harness-tui/dsh-tui@0.10.0-beta.4`, the harness peer closure, and the CC-hooks bridge packages), applies 12 core patches + 144 SUBSYS.FF.B patches (`failed=0`), and bundles `dist/`, `plugins/`, `themes/` (~326 MB). `npm pack` turns the built tree into a self-contained tarball; `npm install -g` puts `dsh` and `dsh-setup` on PATH. `npm install -g .` also works but links the global entry to the clone directory.
 
 `dsh-setup` runs the first-run wizard: provider, API key, model routing. Output lands in `~/.dsh/settings.yaml`. `dsh` boots the TUI; on first run it auto-initializes the config.
 
-### From source (contributors)
+Verified in a clean temp-prefix install (Node 22.23.5): build 28.6 s → `dist/` 326 MB (33654 files) → tarball 52 MB → `npm install -g` OK → `dsh --version` prints `0.1.1-rc.2`. Known gap: a fresh `dsh-setup` → `dsh` boot is not yet verified end-to-end — the profile bootstrap (`~/.dsh/profiles/dsh-tui/package.json`) is not created by `dsh-setup` yet, and `dsh` may report `profile "dsh-tui" does not exist`.
 
-The npm package ships pre-patched. To build from source:
-
-```bash
-git clone <repo-url> && cd deepseek_harness
-bash scripts/build-package.sh
-```
-
-`build-package.sh` installs the pinned upstream packages (`@deepseek-ai/dsh@0.1.1-rc.2`, `@deepseek-harness-tui/dsh-tui@0.10.0-beta.4`), applies 12 core patches + 144 SUBSYS.FF.B patches (`failed=0`), and bundles `dist/`, `plugins/`, `themes/`.
+### Patch-stack tooling
 
 `apply-dsh-overrides.sh` is idempotent on markers — re-running is safe. It patches an installed dsh-tui package (default `~/.dsh/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui`; override with `TUI_BASE`). Integrity check against the pristine manifest:
 

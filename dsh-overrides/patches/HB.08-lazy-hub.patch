@@ -12,7 +12,7 @@
 # Added:     2026-10-17
 --- /dev/null
 +++ b/lib/types/components/lazyCordis.mjs
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,295 @@
 +/**
 + * dsh-overrides 77: lazy hub — /settings MCP & Tools section source of truth.
 + *
@@ -27,12 +27,18 @@
 + *     "manager": <bool>,
 + *     "lazy-skills": <bool>,
 + *     "spot": <bool>,
++ *     "hooks": { "configPath": "<tui-hooks.json>" },
 + *     "servers": [
 + *       { "name", "mode"|"always-on"|"lazy"|"off", "transport"|"stdio"|"streamable-http",
 + *         "command", "args", "url", "headers",
 + *         "autoActivate", "releaseOnTurnEnd", "schemaDelivery", "routingHints" }
 + *     ]
 + *   }
++ *
++ * `hooks` is carried through read → toggle → write and emitted as the
++ * hooks-cc insert on every regeneration. A missing `hooks` key falls back to
++ * ~/.claude/hooks/dsh/tui-hooks.json when that file exists, so a /settings
++ * toggle can never drop the hooks bridge.
 + *
 + * cordis.patch.yml = top-level YAML array (the profile-layer patch the TUI
 + * loads as homePatchPath = $DSH_HOME/profiles/dsh-tui/cordis.patch.yml).
@@ -42,7 +48,7 @@
 + * (the package is a peer dep — present in some installs); the fallback is
 + * the same expression packaged-presets uses, so the two never disagree.
 + */
-+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
++import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 +import { join, dirname } from 'node:path';
 +import { homedir } from 'node:os';
 +import { createRequire } from 'node:module';
@@ -75,17 +81,42 @@
 +    return join(dshHome(), 'profiles', 'dsh-tui', 'lazy-config.json');
 +}
 +
++/** CC hooks bridge config path: ~/.claude/hooks/dsh/tui-hooks.json. */
++export function defaultHooksConfigPath() {
++    return join(homedir(), '.claude', 'hooks', 'dsh', 'tui-hooks.json');
++}
++
++/** Default hooks entry when the CC hooks file exists (null otherwise). */
++export function defaultHooksConfig() {
++    const configPath = defaultHooksConfigPath();
++    try {
++        return existsSync(configPath) ? { configPath } : null;
++    } catch {
++        return null;
++    }
++}
++
 +/** Default config when the file is absent or unparseable. */
-+const DEFAULT_CFG = Object.freeze({
-+    manager: false,
-+    'lazy-skills': true,
-+    spot: false,
-+    servers: [],
-+});
++function emptyConfig() {
++    return {
++        manager: false,
++        'lazy-skills': true,
++        spot: false,
++        servers: [],
++        hooks: defaultHooksConfig(),
++    };
++}
 +
 +/** Shape guard for a server entry (best-effort; bad entries are dropped, not fatal). */
 +function isValidServerEntry(s) {
 +    return s !== null && typeof s === 'object' && typeof s.name === 'string' && s.name !== '';
++}
++
++/** Shape guard for the optional hooks entry. */
++function normalizeHooks(hooks) {
++    if (hooks === null || typeof hooks !== 'object') return null;
++    const configPath = hooks.configPath;
++    return typeof configPath === 'string' && configPath !== '' ? { configPath } : null;
 +}
 +
 +/** Read lazy-config.json; defaults on any read/parse failure. */
@@ -94,15 +125,16 @@
 +        const txt = readFileSync(profileLazyConfigPath(), 'utf8');
 +        const parsed = JSON.parse(txt);
 +        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed))
-+            return { ...DEFAULT_CFG, servers: [] };
++            return emptyConfig();
 +        return {
 +            manager: Boolean(parsed.manager),
 +            'lazy-skills': parsed['lazy-skills'] !== false,
 +            spot: Boolean(parsed.spot),
 +            servers: Array.isArray(parsed.servers) ? parsed.servers.filter(isValidServerEntry) : [],
++            hooks: normalizeHooks(parsed.hooks) ?? defaultHooksConfig(),
 +        };
 +    } catch {
-+        return { ...DEFAULT_CFG, servers: [] };
++        return emptyConfig();
 +    }
 +}
 +
@@ -116,6 +148,8 @@
 +        spot: Boolean(cfg.spot),
 +        servers: Array.isArray(cfg.servers) ? cfg.servers.filter(isValidServerEntry) : [],
 +    };
++    const hooks = normalizeHooks(cfg.hooks);
++    if (hooks) out.hooks = hooks;
 +    writeFileSync(p, JSON.stringify(out, null, 2) + '\n');
 +    return p;
 +}
@@ -189,12 +223,24 @@
 +    }
 +}
 +
++/** Emit the hooks-cc insert (CC hooks bridge) — survives every regeneration. */
++function emitHooksEntry(hooks, lines) {
++    lines.push('# hooks-cc: Claude Code hooks bridge (carried in lazy-config.json)');
++    lines.push('- insert:');
++    lines.push(`    - id: hooks-cc`);
++    lines.push(`      name: '@deepseek-ai/dsh-hooks-claude-code'`);
++    lines.push(`      config:`);
++    lines.push(`        configPath: ${yamlScalar(hooks.configPath)}`);
++    lines.push('');
++}
++
 +/**
 + * Generate cordis.patch.yml text from a lazy-config.json object.
 + * Reuses the wizard's string-emission logic (bin/dsh-setup.js
 + * buildCordisPatch/emitDirectEntry/emitLazyEntry) — same entry shape,
-+ * input is lazyConfig instead of wizard answers.
-+ * @param {{manager:boolean, 'lazy-skills':boolean, spot:boolean, servers:Array}} cfg
++ * input is lazyConfig instead of wizard answers. The hooks-cc block is
++ * emitted last so the TUI always loads the CC hooks bridge.
++ * @param {{manager:boolean, 'lazy-skills':boolean, spot:boolean, hooks?:{configPath:string}, servers:Array}} cfg
 + * @returns {string}
 + */
 +export function generateCordisPatch(cfg) {
@@ -242,6 +288,9 @@
 +        lines.push('# spot cold-discovery gate — disabled');
 +        lines.push('');
 +    }
++    // hooks-cc last: a /settings toggle must never drop the CC hooks bridge.
++    const hooks = normalizeHooks(cfg.hooks) ?? defaultHooksConfig();
++    if (hooks) emitHooksEntry(hooks, lines);
 +    return lines.join('\n');
 +}
 +

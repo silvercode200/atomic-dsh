@@ -26,22 +26,23 @@ atomic-dsh — форк dsh-tui 0.10.0-beta.4 с патч-стеком SUBSYS.FF
 
 ## Установка
 
+atomic-dsh пока не опубликован в npm (`https://registry.npmjs.org/atomic-dsh` отдаёт 404). Установка из исходников:
+
 ```bash
-npm i -g atomic-dsh && dsh-setup && dsh
+git clone https://github.com/silvercode200/atomic-dsh.git
+cd atomic-dsh
+bash scripts/build-package.sh
+npm pack && npm install -g ./atomic-dsh-0.10.0-beta.4-p144.tgz
+dsh-setup && dsh
 ```
+
+Для сборки нужен доступ к npm registry. `build-package.sh` скачивает закреплённые upstream-пакеты (`@deepseek-ai/dsh@0.1.1-rc.2`, `@deepseek-harness-tui/dsh-tui@0.10.0-beta.4`, peer-замыкание харнесса и пакеты моста CC-хуков), применяет 12 core-патчей + 144 патча SUBSYS.FF.B (`failed=0`) и собирает `dist/`, `plugins/`, `themes/` (~326 МБ). `npm pack` упаковывает собранное дерево в самодостаточный tarball; `npm install -g` кладёт `dsh` и `dsh-setup` в PATH. `npm install -g .` тоже работает, но глобальная запись будет ссылаться на каталог клона.
 
 `dsh-setup` запускает мастер первого запуска: провайдер, API-ключ, маршрутизация моделей. Результат пишется в `~/.dsh/settings.yaml`. `dsh` запускает TUI; при первом запуске конфиг инициализируется автоматически.
 
-### Из исходников (для контрибьюторов)
+Проверено в чистой установке во временный prefix (Node 22.23.5): сборка 28.6 с → `dist/` 326 МБ (33654 файла) → tarball 52 МБ → `npm install -g` OK → `dsh --version` печатает `0.1.1-rc.2`. Известный пробел: свежий запуск `dsh-setup` → `dsh` пока не проверен сквозным прогоном — загрузчик профиля (`~/.dsh/profiles/dsh-tui/package.json`) пока не создаётся `dsh-setup`, и `dsh` может сообщить `profile "dsh-tui" does not exist`.
 
-npm-пакет поставляется уже пропатченным. Сборка из исходников:
-
-```bash
-git clone <repo-url> && cd deepseek_harness
-bash scripts/build-package.sh
-```
-
-`build-package.sh` ставит закреплённые upstream-пакеты (`@deepseek-ai/dsh@0.1.1-rc.2`, `@deepseek-harness-tui/dsh-tui@0.10.0-beta.4`), применяет 12 core-патчей + 144 патча SUBSYS.FF.B (`failed=0`) и собирает `dist/`, `plugins/`, `themes/`.
+### Инструменты патч-стека
 
 `apply-dsh-overrides.sh` идемпотентен по маркерам — повторный запуск безопасен. Патчит установленный пакет dsh-tui (по умолчанию `~/.dsh/profiles/dsh-tui/node_modules/@deepseek-harness-tui/dsh-tui`; переопределяется `TUI_BASE`). Проверка целостности по pristine-манифесту:
 

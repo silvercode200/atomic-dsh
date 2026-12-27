@@ -43,55 +43,100 @@
         name: workspace-write-noask
         description: Write inside the workspace and permitted temporary directories without approval prompts.
 
-# Lazy MCP: disable the auto-takeover manager (it would hide TaskGate too) and
-# instead wire the 7 non-permanent servers as explicit lazy servers.
-# TaskGate stays a direct stdio client in the machine-wide ~/.dsh/cordis.patch.yml.
-- id: mcp-lazy-manager
-  disabled: true
-
+# Lazy MCP (mirrors lazy-config.json): 6 servers, auto-activate on tool call,
+# release on turn end. TaskGate, octa and dcm stay direct stdio clients in the
+# machine-wide ~/.dsh/cordis.patch.yml.
 - insert:
-    - id: mcp-lazy-codegraph
+    - id: mcp-lazy-soc
       name: '@yilinxiao/dsh-mcp-lazy'
       config:
         transport: stdio
-        serverName: codegraph
+        serverName: soc
         command: /home/user/.dsh/bin/mcp-stderr-to-log
-        args: [codegraph, /home/user/.local/bin/codegraph, serve, --mcp, --no-watch]
+        args:
+          - soc
+          - /home/user/SysDev/Programms/MCP/SOC/scripts/soc_mcp_runner.sh
         autoActivate: false
         releaseOnTurnEnd: true
-        routingHints: [code graph, codegraph, граф кода, code]
-
-    - id: mcp-lazy-context-mode
+        schemaDelivery: message
+        routingHints: [soc, telegram, room, scenario, ubuntu pool]
+    - id: mcp-lazy-updater
       name: '@yilinxiao/dsh-mcp-lazy'
       config:
         transport: stdio
-        serverName: context-mode
+        serverName: updater
         command: /home/user/.dsh/bin/mcp-stderr-to-log
-        args: [context-mode, /home/user/.nvm/versions/node/v22.23.2/bin/npx, -y, context-mode]
+        args:
+          - updater
+          - /usr/bin/python3
+          - /home/user/SysDev/Programms/MCP/updater/server.py
         autoActivate: false
         releaseOnTurnEnd: true
-        routingHints: [context, sandbox, index, агрегация]
-
-    # Example lazy MCP servers — replace paths with your actual server locations.
-    # Personal servers (soc, termseer, desktop-snapshot) removed: wire your own.
+        schemaDelivery: message
+        routingHints: [updater, dependencies, versions, stackoverflow]
     - id: mcp-lazy-tavily
       name: '@yilinxiao/dsh-mcp-lazy'
       config:
         transport: stdio
         serverName: tavily
         command: /home/user/.dsh/bin/mcp-stderr-to-log
-        args: [tavily, /home/user/.local/bin/tavily-mcp-wrapper.sh]
+        args:
+          - tavily
+          - /home/user/SysDev/Programms/MCP/Tavily_search/scripts/tavily_mcp_wrapper.sh
         autoActivate: false
         releaseOnTurnEnd: true
-        routingHints: [web search, поиск, tavily, search, research]
-
+        schemaDelivery: message
+        routingHints: [web search, search, tavily, research]
     - id: mcp-lazy-deep-research
       name: '@yilinxiao/dsh-mcp-lazy'
       config:
         transport: stdio
         serverName: deep-research
         command: /home/user/.dsh/bin/mcp-stderr-to-log
-        args: [deep-research, /usr/bin/python3, /home/user/.local/bin/deep-research-server.py]
+        args:
+          - deep-research
+          - /usr/bin/python3
+          - /home/user/SysDev/Programms/MCP/DeepResearch/server.py
         autoActivate: false
         releaseOnTurnEnd: true
-        routingHints: [deep research, рисёч, research]
+        schemaDelivery: message
+        routingHints: [deep research, research, multi-source]
+    - id: mcp-lazy-termseer
+      name: '@yilinxiao/dsh-mcp-lazy'
+      config:
+        transport: stdio
+        serverName: termseer
+        command: /home/user/.dsh/bin/mcp-stderr-to-log
+        args:
+          - termseer
+          - /home/user/venvs/termseer/bin/python3
+          - /home/user/SysDev/Programms/MCP/SOC/autotestvm/termseer/server.py
+        autoActivate: false
+        releaseOnTurnEnd: true
+        schemaDelivery: message
+        routingHints: [terminal, termseer, pane, screen]
+    - id: mcp-lazy-desktop-snapshot
+      name: '@yilinxiao/dsh-mcp-lazy'
+      config:
+        transport: stdio
+        serverName: desktop-snapshot
+        command: /home/user/.dsh/bin/mcp-stderr-to-log
+        args:
+          - desktop-snapshot
+          - /usr/bin/python3
+          - /home/user/SysDev/Programms/MCP/DesktopSnapshot/server.py
+        autoActivate: false
+        releaseOnTurnEnd: true
+        schemaDelivery: message
+        routingHints: [desktop, screenshot, snapshot]
+
+# MCP auto-takeover manager — OFF (TaskGate/octa stay direct stdio)
+- id: mcp-lazy-manager
+  disabled: true
+
+# hooks-cc: Claude Code hooks bridge (carried in lazy-config.json)
+- insert:
+    - id: hooks-cc
+      name: '@deepseek-ai/dsh-hooks-claude-code'
+      config:
+        configPath: /home/user/.claude/hooks/dsh/tui-hooks.json

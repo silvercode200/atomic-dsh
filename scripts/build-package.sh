@@ -3,8 +3,8 @@
 #
 # Produces self-contained dist/ + plugins/ + themes/ for npm publish.
 # dist/ holds the full patched tree: @deepseek-ai/dsh harness (with 12 core
-# patches) + @deepseek-harness-tui/dsh-tui (with 94 SUBSYS.FF.B patches) +
-# ALL runtime deps (transitive). bin/dsh-bin.js is the entrypoint shim.
+# patches) + @deepseek-harness-tui/dsh-tui (with 144 SUBSYS.FF.B patches) +
+# ALL runtime deps (transitive incl. peer closure). bin/dsh-bin.js entrypoint shim.
 #
 # Idempotent: rm -rf build-staging dist plugins themes at start, then rebuild.
 # Exit 0 if all steps succeed (apply core+TUI failed=0, node --check OK).
@@ -41,6 +41,11 @@ echo "== (a) npm install upstream"
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 # Minimal package.json for npm install (deps declared so --save works).
+# Peer closure is declared explicitly: --legacy-peer-deps skips peer deps, and
+# the headless/tui runtime needs them at import time (cordis-plugin-group is a
+# static import of dsh-app-boot; dsh-invariants/dsh-fs/... are peers of the
+# harness sub-packages). Hook packages come from the CC-hooks parity layer
+# (core patch 12 targets dsh-hook-protocol; dsh-setup mounts hooks-claude-code).
 cat > package.json <<EOF
 {
   "name": "atomic-dsh-build-staging",
@@ -48,7 +53,29 @@ cat > package.json <<EOF
   "version": "0.0.0",
   "dependencies": {
     "@deepseek-ai/dsh": "${DSH_VERSION}",
-    "@deepseek-harness-tui/dsh-tui": "${TUI_VERSION}"
+    "@deepseek-harness-tui/dsh-tui": "${TUI_VERSION}",
+    "@deepseek-ai/cordis-plugin-group": "1.0.1",
+    "@deepseek-ai/dsh-hook-protocol": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-hooks-claude-code": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-anonymous-user-id": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-atomic-write": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-authorization": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-bash-local": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-code-runtime": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-compaction": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-fs": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-invariants": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-output-retention": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-sandbox": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-scope": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-session-telemetry": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-session-title-llm": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-shell": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-spill": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-subagent-in-process-driver": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-timeout": "${DSH_VERSION}",
+    "@deepseek-ai/dsh-workflow": "${DSH_VERSION}",
+    "react-dom": "19.3.1"
   }
 }
 EOF
@@ -66,8 +93,8 @@ cd "$REPO_ROOT"
 echo "  installed: dsh $(grep -m1 '"version"' "$BUILD_DIR/node_modules/@deepseek-ai/dsh/package.json" | sed -E 's/.*"version".*"([^"]+)".*/\1/')"
 echo "  installed: dsh-tui $(grep -m1 '"version"' "$BUILD_DIR/node_modules/@deepseek-harness-tui/dsh-tui/package.json" | sed -E 's/.*"version".*"([^"]+)".*/\1/')"
 
-# --- (b) Apply core patches (10 patches on harness sub-packages) ------------
-echo "== (b) apply core patches (11)"
+# --- (b) Apply core patches (12 patches on harness sub-packages) ------------
+echo "== (b) apply core patches (12)"
 # Override auto-discovery: target build-staging/node_modules (npm hoists all
 # @deepseek-ai/* and @earendil-works/* deps to top-level node_modules with
 # --legacy-peer-deps). discover_targets does $DSH_CORE_TARGET_DIR/$pkg/$rel.
@@ -85,8 +112,8 @@ if grep -qE 'failed:[[:space:]]*[1-9]' /tmp/atomic-dsh-core-apply.log 2>/dev/nul
 fi
 echo "  core patches: failed=0 (OK)"
 
-# --- (c) Apply TUI patches (94 SUBSYS.FF.B) --------------------------------
-echo "== (c) apply TUI patches (94 SUBSYS.FF.B)"
+# --- (c) Apply TUI patches (144 SUBSYS.FF.B) --------------------------------
+echo "== (c) apply TUI patches (144 SUBSYS.FF.B)"
 export TUI_BASE="$REPO_ROOT/$BUILD_DIR/node_modules/@deepseek-harness-tui/dsh-tui"
 export DSH_PROFILE="dsh-tui"
 bash "$SCRIPT_DIR/apply-dsh-overrides.sh" 2>&1 | tee /tmp/atomic-dsh-tui-apply.log
@@ -145,4 +172,4 @@ echo "== atomic-dsh build complete =="
 echo "  dist/:      $(du -sh "$DIST_DIR" | awk '{print $1}') ($(find "$DIST_DIR" -type f | wc -l) files)"
 echo "  plugins/:   $(du -sh "$PLUGINS_DIR" | awk '{print $1}')"
 echo "  themes/:    $THEME_COUNT files"
-echo "  versions:   dsh@$DSH_VERSION + dsh-tui@$TUI_VERSION + 12 core-patches + 143 TUI-patches"
+echo "  versions:   dsh@$DSH_VERSION + dsh-tui@$TUI_VERSION + 12 core-patches + 144 TUI-patches"

@@ -1,0 +1,13 @@
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -194,7 +194,9 @@
+ 		stdin,
+ 		signal: options.signal,
+ 		...options.cwd !== void 0 ? { workdir: options.cwd } : {},
+-		...options.env !== void 0 ? { env: options.env } : {}
++		...options.env !== void 0 ? { env: options.env } : {},
++		// dsh-overrides core 12: hooks full access — CC-хуки доверенные локальные скрипты (как в Claude Code); workspace-write молча теряет их записи вне cwd сессии (~/.claude state/journal/answers)
++		sandboxPolicy: { mode: "danger-full-access" }
+ 	};
+ 	try {
+ 		const result = await bash.run(bash.resolve(request));

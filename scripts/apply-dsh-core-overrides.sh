@@ -93,9 +93,12 @@ discover_targets() {
         target="$pkg_root/node_modules/$1/$2"
         [ -f "$target" ] && printf '%s\n' "$target"
     fi
+    # `|| true`: на хосте без nvm-глобалей (dsh в /mnt/xeon-nvme/...) find по
+    # несуществующему пути возвращает 1 — под set -e это обрывало поиск
+    # профильных копий (цели «не найдены»). Профильный find обязан выполниться.
     find "$HOME"/.nvm/versions/node/*/lib/node_modules/@deepseek-ai/dsh/node_modules \
-        -path "*/$1/$2" -type f 2>/dev/null
-    find "$HOME/.dsh/profiles" -path "*/$1/$2" -type f 2>/dev/null
+        -path "*/$1/$2" -type f 2>/dev/null || true
+    find "$HOME/.dsh/profiles" -path "*/$1/$2" -type f 2>/dev/null || true
 }
 
 target_pkg_root() { # $1 = .../<pkg>/<rel_path> -> .../<pkg>

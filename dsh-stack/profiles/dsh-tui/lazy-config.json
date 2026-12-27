@@ -1,0 +1,127 @@
+{
+  "manager": false,
+  "lazy-skills": true,
+  "spot": false,
+  "servers": [
+    {
+      "name": "soc",
+      "mode": "lazy",
+      "transport": "stdio",
+      "command": "/home/user/.dsh/bin/mcp-stderr-to-log",
+      "args": [
+        "soc",
+        "/home/user/SysDev/Programms/MCP/SOC/scripts/soc_mcp_runner.sh"
+      ],
+      "autoActivate": false,
+      "releaseOnTurnEnd": true,
+      "schemaDelivery": "message",
+      "routingHints": [
+        "soc",
+        "telegram",
+        "room",
+        "scenario",
+        "ubuntu pool"
+      ]
+    },
+    {
+      "name": "updater",
+      "mode": "lazy",
+      "transport": "stdio",
+      "command": "/home/user/.dsh/bin/mcp-stderr-to-log",
+      "args": [
+        "updater",
+        "/usr/bin/python3",
+        "/home/user/SysDev/Programms/MCP/updater/server.py"
+      ],
+      "autoActivate": false,
+      "releaseOnTurnEnd": true,
+      "schemaDelivery": "message",
+      "routingHints": [
+        "updater",
+        "dependencies",
+        "versions",
+        "stackoverflow"
+      ]
+    },
+    {
+      "name": "tavily",
+      "mode": "lazy",
+      "transport": "stdio",
+      "command": "/home/user/.dsh/bin/mcp-stderr-to-log",
+      "args": [
+        "tavily",
+        "/home/user/SysDev/Programms/MCP/Tavily_search/scripts/tavily_mcp_wrapper.sh"
+      ],
+      "autoActivate": false,
+      "releaseOnTurnEnd": true,
+      "schemaDelivery": "message",
+      "routingHints": [
+        "web search",
+        "search",
+        "tavily",
+        "research"
+      ]
+    },
+    {
+      "name": "deep-research",
+      "mode": "lazy",
+      "transport": "stdio",
+      "command": "/home/user/.dsh/bin/mcp-stderr-to-log",
+      "args": [
+        "deep-research",
+        "/usr/bin/python3",
+        "/home/user/SysDev/Programms/MCP/DeepResearch/server.py"
+      ],
+      "autoActivate": false,
+      "releaseOnTurnEnd": true,
+      "schemaDelivery": "message",
+      "routingHints": [
+        "deep research",
+        "research",
+        "multi-source"
+      ]
+    },
+    {
+      "name": "termseer",
+      "mode": "lazy",
+      "transport": "stdio",
+      "command": "/home/user/.dsh/bin/mcp-stderr-to-log",
+      "args": [
+        "termseer",
+        "/home/user/venvs/termseer/bin/python3",
+        "/home/user/SysDev/Programms/MCP/SOC/autotestvm/termseer/server.py"
+      ],
+      "autoActivate": false,
+      "releaseOnTurnEnd": true,
+      "schemaDelivery": "message",
+      "routingHints": [
+        "terminal",
+        "termseer",
+        "pane",
+        "screen"
+      ]
+    },
+    {
+      "name": "desktop-snapshot",
+      "mode": "lazy",
+      "transport": "stdio",
+      "command": "/home/user/.dsh/bin/mcp-stderr-to-log",
+      "args": [
+        "desktop-snapshot",
+        "/usr/bin/python3",
+        "/home/user/SysDev/Programms/MCP/DesktopSnapshot/server.py"
+      ],
+      "autoActivate": false,
+      "releaseOnTurnEnd": true,
+      "schemaDelivery": "message",
+      "routingHints": [
+        "desktop",
+        "screenshot",
+        "snapshot"
+      ]
+    }
+  ],
+  "hooks": {
+    "configPath": "/home/user/.claude/hooks/dsh/tui-hooks.json"
+  }
+}

@@ -56,6 +56,15 @@ const SETTINGS_TUI = path.join(DSH_TUI_DIR, 'settings.yaml');
 const SETTINGS_DSH = path.join(DSH_DIR, 'settings.yaml');
 const THEMES_USER_DIR = path.join(DSH_TUI_DIR, 'themes');
 
+/**
+ * CC hooks bridge config (CC parity, TG-DSH-ATOMIC-PARITY-20261227).
+ * @returns {{configPath:string}|null}
+ */
+function hooksCcConfig() {
+  const configPath = path.join(HOME, '.claude', 'hooks', 'dsh', 'tui-hooks.json');
+  return fs.existsSync(configPath) ? { configPath } : null;
+}
+
 // ---------------------------------------------------------------------------
 // readline helper
 // ---------------------------------------------------------------------------
@@ -377,10 +386,51 @@ const KNOWN_MCP_DEFAULTS = {
     args: ['deep-research', 'python3', 'run-deep-research.py'],
     routingHints: ['deep research', 'research', 'multi-source'],
   },
+  soc: {
+    name: 'soc',
+    mode: 'lazy',
+    transport: 'stdio',
+    command: 'mcp-stderr-to-log',
+    args: ['soc', 'run-soc-mcp.sh'],
+    routingHints: ['soc', 'telegram', 'room', 'scenario', 'ubuntu pool'],
+  },
+  updater: {
+    name: 'updater',
+    mode: 'lazy',
+    transport: 'stdio',
+    command: 'mcp-stderr-to-log',
+    args: ['updater', 'run-updater-mcp.sh'],
+    routingHints: ['updater', 'dependencies', 'versions', 'stackoverflow'],
+  },
+  termseer: {
+    name: 'termseer',
+    mode: 'lazy',
+    transport: 'stdio',
+    command: 'mcp-stderr-to-log',
+    args: ['termseer', 'run-termseer-mcp.sh'],
+    routingHints: ['terminal', 'termseer', 'pane', 'screen'],
+  },
+  'desktop-snapshot': {
+    name: 'desktop-snapshot',
+    mode: 'lazy',
+    transport: 'stdio',
+    command: 'mcp-stderr-to-log',
+    args: ['desktop-snapshot', 'run-desktop-snapshot-mcp.sh'],
+    routingHints: ['desktop', 'screenshot', 'snapshot'],
+  },
 };
 
 /** Default lazy server names emitted when lazy MCP is enabled. */
-const DEFAULT_LAZY_SERVERS = ['codegraph', 'context-mode', 'tavily', 'deep-research'];
+const DEFAULT_LAZY_SERVERS = [
+  'tavily',
+  'deep-research',
+  'soc',
+  'updater',
+  'termseer',
+  'desktop-snapshot',
+  'codegraph',
+  'context-mode',
+];
 
 /**
  * Resolve the absolute path of the mcp-stderr-to-log wrapper for the active
@@ -653,6 +703,18 @@ function buildCordisPatch(a) {
     lines.push('# spot cold-discovery gate — disabled');
   }
 
+  // CC hooks bridge — emitted last so every generated patch mounts hooks-cc.
+  const hooks = hooksCcConfig();
+  if (hooks) {
+    lines.push('');
+    lines.push('# hooks-cc: Claude Code hooks bridge (CC parity)');
+    lines.push('- insert:');
+    lines.push(`    - id: hooks-cc`);
+    lines.push(`      name: '@deepseek-ai/dsh-hooks-claude-code'`);
+    lines.push(`      config:`);
+    lines.push(`        configPath: ${yamlScalar(hooks.configPath)}`);
+  }
+
   return lines.join('\n') + '\n';
 }
 
@@ -704,6 +766,8 @@ function buildLazyConfig(a) {
     spot: Boolean(a.spotGate),
     servers,
   };
+  const hooks = hooksCcConfig();
+  if (hooks) cfg.hooks = hooks;
   return JSON.stringify(cfg, null, 2) + '\n';
 }
 

@@ -1,18 +1,17 @@
 # Machine-wide dsh patch layer — applied on top of EVERY profile
 # ($DSH_HOME/cordis.patch.yml, outranks per-profile cordis.patch.yml).
 #
-# «Постоянный MCP»: TaskGate и Octa монтируются здесь напрямую (stdio,
-# всегда видим модели). Остальные 7 MCP-серверов ленивые — подключаются
+# «Постоянный MCP»: TaskGate, Octa и DCM монтируются здесь напрямую (stdio,
+# всегда видимы модели). Остальные 6 MCP-серверов ленивые — подключаются
 # через @yilinxiao/dsh-mcp-lazy в профилях (web/dsh-tui) как explicit servers
 # с autoActivate:false; в headless — прямым stdio (полный toolset для скриптов).
 #
-# Actual paths (lazy servers — см. profile cordis.patch.yml):
-#   taskgate:         /home/user/.local/bin/run-taskgate-mcp.sh
-#   codegraph:        /home/user/.local/bin/codegraph  serve --mcp --no-watch
-#   context-mode:     /home/user/.nvm/versions/node/v22.23.2/bin/npx  -y context-mode
-#   tavily:           /home/user/.local/bin/tavily-mcp-wrapper.sh
-#   deep-research:    /usr/bin/python3 /home/user/.local/bin/deep-research-server.py
-# (soc, termseer, desktop-snapshot — personal servers, wire your own)
+# Actual paths:
+#   taskgate:         /home/user/SysDev/Programms/Swarm/TaskGate/TGbase_embed/taskgate-mcp/scripts/run_taskgate_mcp.sh
+#   octa:             /home/user/SysDev/Programms/MCP/Octa/scripts/run_octa_mcp.sh
+#   dcm:              /home/user/SysDev/Programms/MCP/DCM/scripts/run_dcm_mcp.sh
+#   lazy (see profile cordis.patch.yml / lazy-config.json):
+#     soc, updater, tavily, deep-research, termseer, desktop-snapshot
 
 # Stderr MCP-серверов отводим в файл единым враппером
 # /home/user/.dsh/bin/mcp-stderr-to-log <name> <cmd> [args...]:
@@ -31,7 +30,7 @@
         command: /home/user/.dsh/bin/mcp-stderr-to-log
         args:
           - taskgate
-          - /home/user/.local/bin/run-taskgate-mcp.sh
+          - /home/user/SysDev/Programms/Swarm/TaskGate/TGbase_embed/taskgate-mcp/scripts/run_taskgate_mcp.sh
         failOnStartupError: false
 
     - id: mcp-octa
@@ -42,5 +41,16 @@
         command: /home/user/.dsh/bin/mcp-stderr-to-log
         args:
           - octa
-          - /home/user/.local/bin/run-octa-mcp.sh
+          - /home/user/SysDev/Programms/MCP/Octa/scripts/run_octa_mcp.sh
+        failOnStartupError: false
+
+    - id: mcp-dcm
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: dcm
+        transport: stdio
+        command: /home/user/.dsh/bin/mcp-stderr-to-log
+        args:
+          - dcm
+          - /home/user/SysDev/Programms/MCP/DCM/scripts/run_dcm_mcp.sh
         failOnStartupError: false

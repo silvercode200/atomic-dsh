@@ -21,7 +21,7 @@ setup:
       export const name = 'soc-gate-enforcer'
       export const inject = ['tools', 'systemPrompt']
       const WL = ['subagent','subagent_exec','subagent_research','subagent_review','subagent_fork','ask_user_question','exit_plan_mode','todo_write','spot_search','spot_load','skill_search','skill_load','render_verdict']
-      const MCP = ['mcp__taskgate__','mcp__octa__','mcp__socctl-mcp__']
+      const MCP = ['mcp__taskgate__','mcp__octa__','mcp__socctl-mcp__','mcp__soc__']
       export function apply(ctx, config) {
         const wl = new Set(config?.whitelist ?? WL)
         const mcp = config?.mcpPrefixWhitelist ?? MCP
@@ -156,7 +156,7 @@ setup:
             name: ./soc-gate-enforcer.mjs
             config:
               whitelist: [subagent, subagent_exec, subagent_research, subagent_review, subagent_fork, ask_user_question, exit_plan_mode, todo_write, spot_search, spot_load, skill_search, skill_load, render_verdict]
-              mcpPrefixWhitelist: [mcp__taskgate__, mcp__octa__, mcp__socctl-mcp__]
+              mcpPrefixWhitelist: [mcp__taskgate__, mcp__octa__, mcp__socctl-mcp__, mcp__soc__]
               order: 116.3
           - id: soc-gate-prose
             name: ./soc-gate-prose.mjs
