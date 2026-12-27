@@ -373,7 +373,13 @@ tests:
         timeout: 150
       - run: 'tmux send-keys -t $sess "/"; sleep 0.4; tmux send-keys -t $sess "ef"; sleep 0.5; tmux capture-pane -p -t $sess > $frames/slash_menu.txt; tmux capture-pane -pe -t $sess > $frames/slash_menu.ansi; v="$(bash $metrics count_sub $sess "effects")"; echo "DETECTOR slash_menu_effects: menu_effects=$v expected>=1 (0 = команды effects нет в меню)"; [ "$v" -ge 1 ]'
         timeout: 90
-      - run: 'v="$(bash $metrics count_sub $sess "theme")"; echo "DETECTOR slash_menu_effects sanity: menu_theme=$v expected>=1"; [ "$v" -ge 1 ]'
+      # Санити (фикс TG-DSH-PROD-CLOSE-20261227 node 6): после фильтра '/ef'
+      # в меню остаются только команды, матчащие 'ef' (effort, effects) —
+      # 'theme' не матчит фильтр и ОТСУТСТВУЕТ по дизайну. Прежний ассерт
+      # menu_theme>=1 был тест-багом (копипаста из другого шага). Санити
+      # проверяет: меню открыто (заголовок 'commands') и фильтр сузил список
+      # (effort видим; theme отсутствует = фильтр применился).
+      - run: 'm="$(bash $metrics count_sub $sess "commands")"; e="$(bash $metrics count_sub $sess "effort")"; t="$(bash $metrics count_sub $sess "theme")"; echo "DETECTOR slash_menu_effects sanity: menu_header=$m effort=$e theme_after_filter=$t (после /ef theme=0 ожидаемо: фильтр сузил список)"; [ "$m" -ge 1 ] && [ "$e" -ge 1 ] && [ "$t" = "0" ]'
         timeout: 90
       # закрыть меню (в т.ч. после фильтра)
       - run: 'tmux send-keys -t $sess C-c; sleep 0.2; tmux send-keys -t $sess C-u; sleep 0.3; echo CLOSED'
@@ -464,7 +470,11 @@ tests:
           # 55 итераций × (~1.3s capture + 2s sleep) ≈ 180s — укладывается в
           # transport-timeout 250s colabctl (90 итераций раньше веджили транспорт,
           # после чего каскадно фейлились file300/blank/descent).
-          base=$(grep -c "●" /root/dsh-live-v2/hist-w.txt 2>/dev/null || echo 20)
+          # grep -c печатает 0 И выходит с rc=1 при нет матчей → `|| echo 20`
+          # склеивал "0\n20" и `[ -gt ]` падал с "integer expression
+          # expected" (наблюдалось в прогоне 20261016T144036Z). Пустой вывод
+          # (файла нет) → фолбэк, иначе число как есть.
+          base=$(grep -c "●" /root/dsh-live-v2/hist-w.txt 2>/dev/null || true); base="${base:-20}"
           for w in $(seq 1 55); do
             tmux capture-pane -p -t dsh-live > /root/dsh-live-v2/gen80-done.txt
             n=$(grep -c "●" /root/dsh-live-v2/gen80-done.txt)
@@ -486,7 +496,7 @@ tests:
         timeout: 300
       - run: |
           # 55 итераций (см. gen_w80) — в транспортный таймаут 250s.
-          base=$(grep -c "●" /root/dsh-live-v2/gen80-done.txt 2>/dev/null || echo 21)
+          base=$(grep -c "●" /root/dsh-live-v2/gen80-done.txt 2>/dev/null || true); base="${base:-21}"
           for w in $(seq 1 55); do
             tmux capture-pane -p -t dsh-live > /root/dsh-live-v2/gen120-done.txt
             n=$(grep -c "●" /root/dsh-live-v2/gen120-done.txt)

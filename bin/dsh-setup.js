@@ -32,7 +32,7 @@ import { stdin, stdout } from 'node:process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const args = process.argv.slice(2);
@@ -1018,6 +1018,38 @@ function backupDshSettingsIfReal(p) {
 }
 
 /**
+ * Bundles a fresh dsh-tui profile mounts: the harness base layer + the
+ * patched TUI bundle. Both resolve from the dsh installation (dist/node_modules).
+ */
+const DSH_TUI_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-harness-tui/dsh-tui'];
+
+/**
+ * Create the profile manifest the harness requires (`dsh --profile dsh-tui`
+ * fails with "profile does not exist" without it — upstream ships templates
+ * only for web/headless). Mirrors @deepseek-ai/dsh-app-boot initProfile; an
+ * existing manifest is left untouched so user bundles/dependencies survive.
+ * @param {string} profileDir — absolute path to $DSH_HOME/profiles/dsh-tui
+ * @returns {boolean} true if a new manifest was written
+ */
+function ensureProfileManifest(profileDir) {
+  const manifestPath = path.join(profileDir, 'package.json');
+  if (fs.existsSync(manifestPath)) return false;
+  const manifest = {
+    name: 'dsh-profile-dsh-tui',
+    private: true,
+    dependencies: {},
+    dsh: { profile: { bundles: [...DSH_TUI_PROFILE_BUNDLES] } },
+  };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  // pnpm settings out-of-tree plugins need (`dsh plugin`); also matches initProfile.
+  const workspacePath = path.join(profileDir, 'pnpm-workspace.yaml');
+  if (!fs.existsSync(workspacePath)) {
+    fs.writeFileSync(workspacePath, 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n');
+  }
+  return true;
+}
+
+/**
  * Write settings files to disk (idempotent merge).
  * @param {WizardAnswers} answers
  */
@@ -1088,6 +1120,7 @@ function writeSettings(answers) {
   // $DSH_HOME install (no profiles/dsh-tui/ tree yet) does not fail.
   const profileDir = path.join(DSH_DIR, 'profiles', 'dsh-tui');
   fs.mkdirSync(profileDir, { recursive: true });
+  const manifestCreated = ensureProfileManifest(profileDir);
   const cordisPatchPath = path.join(profileDir, 'cordis.patch.yml');
   fs.writeFileSync(cordisPatchPath, buildCordisPatch(answers));
 
@@ -1106,6 +1139,9 @@ function writeSettings(answers) {
   console.log(`  dsh:         ${SETTINGS_DSH}`);
   console.log(`  env:         ${envShPath}`);
   console.log(`  cordis:      ${cordisPatchPath}`);
+  if (manifestCreated) {
+    console.log(`  profile:     ${path.join(profileDir, 'package.json')} (created)`);
+  }
   console.log(`  lazy-config: ${lazyConfigPath}`);
   if (themesCopied > 0) {
     console.log(`  themes:      ${themesCopied} copied to ${THEMES_USER_DIR}`);
@@ -1118,9 +1154,25 @@ function writeSettings(answers) {
 // wizard. Only executes when invoked directly as `node bin/dsh-setup.js`.
 // ---------------------------------------------------------------------------
 
-// ESM auto-run guard: process.argv[1] is the entry script path; comparing it
-// to import.meta.url tells us whether this module was imported or run.
-const __isMain = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
+// ESM auto-run guard: `npm install -g` exposes bin/dsh-setup.js through a
+// symlink (bin/dsh-setup -> ../lib/node_modules/atomic-dsh/bin/dsh-setup.js),
+// so comparing raw paths against import.meta.url fails. Resolve symlinks on
+// both sides; realpathSync throws when argv[1] is not a file, in which case
+// this module is being imported/evaluated some other way.
+/**
+ * @returns {boolean} true when this module is the process entrypoint
+ */
+function isMainModule() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return fs.realpathSync(entry) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return path.resolve(entry) === fileURLToPath(import.meta.url);
+  }
+}
+
+const __isMain = isMainModule();
 
 if (__isMain) {
   const answers = await runWizard();

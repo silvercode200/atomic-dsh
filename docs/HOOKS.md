@@ -6,6 +6,7 @@
 один общий файл на оба профиля.
 
 Проверено на DSH `0.1.1-rc.2`, плагин `0.1.1-rc.2` (Zorin и vmdev, 2026-11-29).
+Паритет хуков с активным Claude Code обновлён 2026-12-27.
 
 ## 1. Что где лежит
 
@@ -14,7 +15,7 @@
 | Профиль | `~/.dsh/profiles/<profile>/` — `package.json`, `cordis.patch.yml` |
 | Регистрация плагина | `cordis.patch.yml` профиля, строка `- insert: [{ id: hooks-cc, name: '@deepseek-ai/dsh-hooks-claude-code', config: { configPath: … } }]` |
 | Зависимости | `package.json` профиля: `@deepseek-ai/dsh-hooks-claude-code` и `@deepseek-ai/dsh-hook-protocol` (версия = версии ядра `dsh --version`) |
-| Общий конфиг хуков | `~/.claude/hooks/dsh/tui-hooks.json` (формат Claude Code `hooks.json`), один и тот же на Zorin и vmdev |
+| Общий конфиг хуков | `~/.claude/hooks/dsh/tui-hooks.json` (формат Claude Code `hooks.json`), один и тот же на Zorin, vmdev и xeon (sha1 совпадает, 2026-12-27) |
 | Стенд | `~/.dsh/profiles/recheck-stand/` — клон headless + плагин, свой `dsh-hooks.stand.json` |
 | Образцы payload | `/tmp/dsh_payload_samples/<Event>_<tool>.json` + `FACTS.txt` |
 | Записи прогонов | `~/.dsh/sessions/<cwd-slug>/session-*/session.jsonl.zstd` — `hook/invoked`, `hook/result` |
@@ -71,9 +72,10 @@
 8. Smoke: `cd /tmp/stand-run && timeout 120 dsh-run "выведи слово ОК"; echo rc=$?` → `rc=0`, слово `ОК`.
    В stderr нет строк `hooks-claude-code`.
 9. hook-записи сессии: см. «Проверка по логу сессии».
-10. На vmdev тот же файл доставляется `tar`+`ssh` (синхронизация каталогов между машинами
+10. На vmdev и xeon тот же файл доставляется `tar`+`ssh` (синхронизация каталогов между машинами
     разорвана): `tar -C ~/.claude/hooks -cf - dsh/tui-hooks.json | ssh vmdev 'tar -C ~/.claude/hooks -xf -'`,
-    затем `sha1sum ~/.claude/hooks/dsh/tui-hooks.json` на обеих машинах совпадает.
+    затем `sha1sum ~/.claude/hooks/dsh/tui-hooks.json` на обеих машинах совпадает (2026-12-27: sha1
+    `0eb867453258931e1d9c38af7ff59b8f349321c6` на Zorin, vmdev, xeon).
     Скрипты хуков лежат на vmdev по тем же абсолютным путям (`~/.claude/hooks/*.sh`,
     `~/.local/share/tube-for-agents/tube/hooks/dsh_pre_tool.py`) — проверить `test -e`.
 
@@ -84,17 +86,17 @@
 | Инструменты | `Bash`, `Write`, `Edit`, `Agent`/`Task` | `bash`, `write`, `edit`, `subagent`, `subagent_fork`, `workflow`, `read`, `glob`, `grep`, `skill`, `web`, `ask_user` — lowercase |
 | MCP-инструменты | `mcp__<server>__<tool>` | то же: `mcp__taskgate__list_tasks` (проверено) |
 | Промпт субагента | `prompt` | `tool_input.prompt` (+ `description`, `run_in_background`); `SubagentStart` несёт `agent_id`, `agent_type: general-purpose` |
-| События | полный набор | только `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStart`, `SubagentStop`; остальные игнорируются |
+| События | полный набор | только `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStart`, `SubagentStop` (`CLAUDE_EVENTS`, `dsh-hooks-claude-code/lib/index.js:13-21`; 7 обработчиков `ctx.on` — `apply`, строки 222–330); `PostToolUseFailure`, `PreCompact`, `SessionEnd` не поддержаны — события игнорируются |
 | Тип хука | command, prompt, agent | только `type: command`; остальные пропускаются с предупреждением |
 | Конфиг | `settings.json` → hooks | файл `hooks.json` по `configPath`, парсится один раз при старте |
 | Matchers | regex по имени инструмента | `PreToolUse`/`PostToolUse` — regex по имени инструмента; `SessionStart` — по источнику сессии; `SubagentStart`/`SubagentStop` — константа `general-purpose`; `UserPromptSubmit`/`Stop` игнорируют matcher; неверный regex — весь конфиг отвергается |
 | Deny | `exit 2` + stderr | `exit 2` + stderr → `decision: block`; либо JSON `hookSpecificOutput.permissionDecision: deny\|ask` с `exit 0` → `deny`/`ask`. Оба пути доходят до модели (пробы стенда) |
-| `additionalContext` | на всех событиях | `SessionStart` — inject, `UserPromptSubmit` — append, `PostToolUse` — prepend, `SubagentStart` — inject; на `PreToolUse` игнорируется (проверено: маркер Pre не появился, Post появился) |
+| `additionalContext` | на всех событиях | только JSON `hookSpecificOutput.additionalContext` (`parseHookOutput`): `SessionStart` — inject, `UserPromptSubmit` — append, `PostToolUse` — prepend, `SubagentStart` — inject; на `PreToolUse` игнорируется (проверено: маркер Pre не появился, Post появился); плоский stdout SessionStart-хуков не инжектится — caveman/find-skills в конфиге обёрнуты в JSON через `jq -Rs` |
 | `updatedInput`, `systemMessage` | применяются | логируются предупреждением и игнорируются |
 | `timeout` | секунды | секунды, default 600 |
-| Stop | `stop_hook_active: true` в payload при повторном входе | поле всегда `false`, лимита циклов нет — Stop-хук ограничивает себя сам |
-| Запуск | напрямую | через shell-сервис dsh: sandbox `workspace-write`, чистка секретов, cwd = cwd сессии, `CLAUDE_PROJECT_DIR` в env; хуки одного события идут последовательно, решения сливаются `deny > ask > allow` |
-| Запись файлов хуком | любая | только внутри воркспейса сессии: запись в `/tmp/...` молча не попадает на диск при `rc=0` |
+| Stop | `stop_hook_active: true` в payload при повторном входе | поле всегда `false`, лимита циклов нет — Stop-хук ограничивает себя сам; для CC-хуков Stop/SubagentStop через `cc_bridge.py` — `stop_hook_active` и лимит `MAX_STOP_BLOCKS=2` |
+| Запуск | напрямую | через shell-сервис dsh: `bash -c`, sandbox `danger-full-access` (dsh-overrides core 12, `dsh-hook-protocol/lib/index.js:198-199`; было `workspace-write`), чистка секретов, cwd = cwd сессии, `CLAUDE_PROJECT_DIR` в env; хуки одного события идут последовательно, решения сливаются `deny > ask > allow` |
+| Запись файлов хуком | любая | полная: `sandboxPolicy: danger-full-access` (core 12), запись вне cwd сессии (`/tmp`, `~/.claude`) работает |
 | `tool_use_id` в `PostToolUse` | есть | у `bash`/`subagent` есть, у `write` отсутствует — не опираться |
 | Записи о хуках | transcript | `hook/invoked` + `hook/result` (`decision`, `exitCode`, `durationMs`, `stderrSummary`) в логе сессии |
 | Хук сломался / не найден | ошибка видна | `exitCode` отсутствует, решение нейтральное; dsh продолжает работать |
@@ -102,6 +104,32 @@
 Скрипт, перенесённый из Claude Code, проверяет внутри себя имена инструментов: под DSH он
 получает `subagent` вместо `Agent` и `bash` вместо `Bash`. Тело скрипта править вместе с matcher,
 иначе запись в конфиге есть, а ветка никогда не срабатывает.
+
+### Паритет с активным Claude Code (2026-12-27)
+
+Аудит активного `settings.json` Claude Code: 9 событий, 73 entries, 53 уникальных command-скрипта;
++4 плагина (caveman, ponytail, superpowers, find-skills) — 6 entries, 5 скриптов. В `tui-hooks.json`:
+6 событий (7-е, `SubagentStart`, в активном Claude Code пуст), 80 entries, 59 уникальных скриптов
+(+ сам `cc_bridge.py`). Пары на поддерживаемых событиях закрыты: 8 подключено напрямую или через
+`cc_bridge.py` (`claude_post_tool.py`, `pane_guard.py`, `context-mode-cache-heal.mjs`,
+`herdr-agent-state.sh`, `claude_session.py` ×3 start/stop-check/subagent-stop, `claude_prompt.py`);
+6 entries — плагинные хуки (caveman ×2, ponytail ×1, superpowers ×1, find-skills ×2); 4 пары
+заменены эквивалентами: `octa_first_nudge.py` ×3 → `octa_dsh_nudge.py` (SessionStart,
+UserPromptSubmit, PostToolUse read/grep/glob/octa), `claude_pre_tool.py` → `dsh_pre_tool.py`
+(тот же `_common.run()`). Matchers выровнены: `pre_tool_use_block_soc_dir_mutation.sh` +
+`bash|notebookedit`, `pre_tool_use_block_money.sh` + `multiedit|notebookedit`,
+`taskgate_presence_gate.py` + `multiedit|notebookedit`; `taskgate_require_proof.sh` намеренно шире
+(`submit_work|submit_partial`). DSH-тулов `multiedit`/`notebookedit` нет — имена в matcher безвредны.
+Плагинные команды находят каталог плагина в cache сами (`ls -1d …/*/ | tail -n 1`, версия в пути
+не зашита) и вызывают `node`/`jq` через `/usr/bin/env` (Zorin — nix-profile, vmdev —
+`/usr/local/bin`/`/usr/bin`); плагина нет (find-skills на vmdev) или скрипта нет
+(`herdr-agent-state.sh` на vmdev) — команда no-op с `exit 0`. Superpowers запускается с
+`CLAUDE_PLUGIN_ROOT=…` (без него скрипт печатает top-level `additionalContext`, который плагин
+не читает). 5 пар остаются на неподдерживаемых плагином событиях: `PostToolUseFailure` —
+`external_search_nudge.py`, `ask_user_fallback.py`; `PreCompact` — `task_state.py pre-compact`;
+`SessionEnd` — `session-sync.sh`, `claude_session.py end`. Код плагина их не умеет:
+`CLAUDE_EVENTS` (`lib/index.js:13-21`), `ctx.on` только на 7 точках (222–330). Evidence:
+`.claude/tasks/evidence/TG-DSH-PROD-CLOSE-20261227/hooks-parity.{json,txt}`.
 
 ## 4. Добавить проверку (запись в конфиге)
 
@@ -151,12 +179,17 @@ python-модуль `zstandard`.
 ## 6. Ловушки
 
 - `cordis.patch.yml` профиля `dsh-tui` генерируется из `lazy-config.json` хабом /settings
-  (`lazyCordis.mjs writeProfileCordisPatch`, `bin/dsh-setup.js buildCordisPatch`): любой
-  переключатель пересоздаёт файл, вставка `hooks-cc` слетает. После правок хаба:
-  `timeout 90 dsh --profile dsh-tui --dump-config | grep -c hooks-cc`; `0` — блок вставить заново.
+  (`lazyCordis.mjs writeProfileCordisPatch`, `bin/dsh-setup.js buildCordisPatch`). Патч HB.08
+  (dsh-overrides 77) хранит `hooks: { configPath }` в `lazy-config.json`, переписывает ключ в
+  `writeLazyConfig`, вставляет `hooks-cc` на каждой регенерации (`emitHooksEntry`), а без ключа
+  `hooks` откатывается к `defaultHooksConfig` → `~/.claude/hooks/dsh/tui-hooks.json`: вставка
+  `hooks-cc` переживает /settings. Проверка (2026-12-27): `timeout 90 dsh --profile dsh-tui
+  --dump-config | grep -c hooks-cc` → `1`, `rc=0`; `headless` → `1`; в stderr нет
+  `could not load hook config`.
 - Smoke на vmdev: `dsh: TRANSPORT: Connection error.` и ретраи LLM, `rc=1`/`rc=124` —
   то же самое на orig-файле без плагина (базлайн), причина в LLM-транспорте vmdev. Для проверки
   хуков на vmdev достаточно `--dump-config` (`1`) и отсутствия `could not load hook config` в stderr.
-- Хук пишет дамп/лог: только под cwd сессии, иначе файл не появится.
+- Хук пишет дамп/лог: sandbox `danger-full-access` (core 12) — запись вне cwd сессии работает;
+  логи и state хуков всё равно держать под cwd/известными каталогами, чтобы не мусорить в `/tmp`.
 - Гард-скрипты из Claude Code с warn-режимом (`exit 0` в конце) под DSH остаются warn-скриптами:
   блокировка требует `exit 2` или JSON deny.
