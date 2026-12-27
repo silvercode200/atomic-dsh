@@ -13,12 +13,31 @@
  * pathToFileURL is the correct path (no createRequire needed for the bin
  * itself). Memory: dsh-fork-version-esm-cjs-trap.md.
  *
+ * --expose-internals: dsh-base mounts cordis-plugin-hmr unconditionally, and
+ * HMR's constructor requires `ctx.loader.internal` (Node internals hook),
+ * available only when Node starts with --expose-internals. NODE_OPTIONS
+ * rejects that flag, so the launcher re-executes itself once with it in
+ * execArgv; the child sees the flag and falls through to the normal path.
+ *
  * Usage: dsh [--profile dsh-tui] [args...]
  */
 
+import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+
+// Boolean `internal` capability (cordis-plugin-hmr, lib/index.js:147) needs
+// the V8/loader internals flag. Re-exec once; the flag-bearing child takes
+// the normal path below (process.execArgv is inherited from the launch line).
+if (!process.execArgv.includes('--expose-internals')) {
+  const child = spawnSync(
+    process.execPath,
+    ['--expose-internals', fileURLToPath(import.meta.url), ...process.argv.slice(2)],
+    { stdio: 'inherit' },
+  );
+  process.exit(child.status ?? 1);
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const harnessBin = path.join(__dirname, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js');

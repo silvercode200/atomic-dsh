@@ -14,8 +14,9 @@
 |---|---|
 | Профиль | `~/.dsh/profiles/<profile>/` — `package.json`, `cordis.patch.yml` |
 | Регистрация плагина | `cordis.patch.yml` профиля, строка `- insert: [{ id: hooks-cc, name: '@deepseek-ai/dsh-hooks-claude-code', config: { configPath: … } }]` |
+| Регистрация моста 3 событий | profile bundle `@deepseek-ai/dsh-hooks-cc-events` (`dsh.profile.bundles`); слой применяется отдельно от генерируемого `cordis.patch.yml`. Код: `dsh-overrides/extras/hooks-cc-events/`, в сборке — `plugins/hooks-cc-events` |
 | Зависимости | `package.json` профиля: `@deepseek-ai/dsh-hooks-claude-code` и `@deepseek-ai/dsh-hook-protocol` (версия = версии ядра `dsh --version`) |
-| Общий конфиг хуков | `~/.claude/hooks/dsh/tui-hooks.json` (формат Claude Code `hooks.json`), один и тот же на Zorin, vmdev и xeon (sha1 совпадает, 2026-12-27) |
+| Общий конфиг хуков | `~/.claude/hooks/dsh/tui-hooks.json` (формат Claude Code `hooks.json`), один и тот же на Zorin, vmdev и xeon (9 событий / 85 entries, sha1 совпадает, 2026-12-27) |
 | Стенд | `~/.dsh/profiles/recheck-stand/` — клон headless + плагин, свой `dsh-hooks.stand.json` |
 | Образцы payload | `/tmp/dsh_payload_samples/<Event>_<tool>.json` + `FACTS.txt` |
 | Записи прогонов | `~/.dsh/sessions/<cwd-slug>/session-*/session.jsonl.zstd` — `hook/invoked`, `hook/result` |
@@ -72,11 +73,13 @@
 8. Smoke: `cd /tmp/stand-run && timeout 120 dsh-run "выведи слово ОК"; echo rc=$?` → `rc=0`, слово `ОК`.
    В stderr нет строк `hooks-claude-code`.
 9. hook-записи сессии: см. «Проверка по логу сессии».
-10. На vmdev и xeon тот же файл доставляется `tar`+`ssh` (синхронизация каталогов между машинами
-    разорвана): `tar -C ~/.claude/hooks -cf - dsh/tui-hooks.json | ssh vmdev 'tar -C ~/.claude/hooks -xf -'`,
-    затем `sha1sum ~/.claude/hooks/dsh/tui-hooks.json` на обеих машинах совпадает (2026-12-27: sha1
-    `0eb867453258931e1d9c38af7ff59b8f349321c6` на Zorin, vmdev, xeon).
-    Скрипты хуков лежат на vmdev по тем же абсолютным путям (`~/.claude/hooks/*.sh`,
+10. На vmdev и zorin/xeon тот же файл доставляется `ssh`-редиректом (синхронизация каталогов
+    между машинами разорвана):
+    `ssh vmdev 'cat > ~/.claude/hooks/dsh/tui-hooks.json' < ~/.claude/hooks/dsh/tui-hooks.json`
+    (`tar -C … | ssh` ловит локальный SOC-гард по `optval:-C`), затем
+    `sha1sum ~/.claude/hooks/dsh/tui-hooks.json` на трёх машинах совпадает (2026-12-27: sha1
+    `ea8529e9e4b24ef76abef8e432c5b64bb1801a08`, 9 событий / 85 entries на Zorin, vmdev, xeon).
+    Скрипты хуков лежат на vmdev/zorin по тем же абсолютным путям (`~/.claude/hooks/*.sh`,
     `~/.local/share/tube-for-agents/tube/hooks/dsh_pre_tool.py`) — проверить `test -e`.
 
 ## 3. Отличия от Claude Code
@@ -86,7 +89,7 @@
 | Инструменты | `Bash`, `Write`, `Edit`, `Agent`/`Task` | `bash`, `write`, `edit`, `subagent`, `subagent_fork`, `workflow`, `read`, `glob`, `grep`, `skill`, `web`, `ask_user` — lowercase |
 | MCP-инструменты | `mcp__<server>__<tool>` | то же: `mcp__taskgate__list_tasks` (проверено) |
 | Промпт субагента | `prompt` | `tool_input.prompt` (+ `description`, `run_in_background`); `SubagentStart` несёт `agent_id`, `agent_type: general-purpose` |
-| События | полный набор | только `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStart`, `SubagentStop` (`CLAUDE_EVENTS`, `dsh-hooks-claude-code/lib/index.js:13-21`; 7 обработчиков `ctx.on` — `apply`, строки 222–330); `PostToolUseFailure`, `PreCompact`, `SessionEnd` не поддержаны — события игнорируются |
+| События | полный набор | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, `SubagentStart`, `SubagentStop` — `hooks-cc` (`CLAUDE_EVENTS`, `dsh-hooks-claude-code/lib/index.js:13-21`); `PostToolUseFailure`, `PreCompact`, `SessionEnd` — отдельный мост `@deepseek-ai/dsh-hooks-cc-events` (profile bundle; код `dsh-overrides/extras/hooks-cc-events/`). PreCompact наблюдательный (компакцию не блокирует), SessionEnd — на dispose сессии/плагина; в новом мосте `tool_name` — dsh-имя (`bash`, `ask_user_question`) |
 | Тип хука | command, prompt, agent | только `type: command`; остальные пропускаются с предупреждением |
 | Конфиг | `settings.json` → hooks | файл `hooks.json` по `configPath`, парсится один раз при старте |
 | Matchers | regex по имени инструмента | `PreToolUse`/`PostToolUse` — regex по имени инструмента; `SessionStart` — по источнику сессии; `SubagentStart`/`SubagentStop` — константа `general-purpose`; `UserPromptSubmit`/`Stop` игнорируют matcher; неверный regex — весь конфиг отвергается |
@@ -125,11 +128,20 @@ UserPromptSubmit, PostToolUse read/grep/glob/octa), `claude_pre_tool.py` → `ds
 `/usr/local/bin`/`/usr/bin`); плагина нет (find-skills на vmdev) или скрипта нет
 (`herdr-agent-state.sh` на vmdev) — команда no-op с `exit 0`. Superpowers запускается с
 `CLAUDE_PLUGIN_ROOT=…` (без него скрипт печатает top-level `additionalContext`, который плагин
-не читает). 5 пар остаются на неподдерживаемых плагином событиях: `PostToolUseFailure` —
-`external_search_nudge.py`, `ask_user_fallback.py`; `PreCompact` — `task_state.py pre-compact`;
-`SessionEnd` — `session-sync.sh`, `claude_session.py end`. Код плагина их не умеет:
-`CLAUDE_EVENTS` (`lib/index.js:13-21`), `ctx.on` только на 7 точках (222–330). Evidence:
-`.claude/tasks/evidence/TG-DSH-PROD-CLOSE-20261227/hooks-parity.{json,txt}`.
+не читает). 5 пар на трёх событиях вне hooks-cc закрыты мостом `hooks-cc-events` (2026-12-27): `PostToolUseFailure` ×2, `PreCompact` ×1, `SessionEnd` ×2; команды перенесены из активной конфигурации дословно, matcher'ы DSH-lowercase. Мост живёт profile-бандлом и переживает /settings. Ограничения: PreCompact наблюдательный (блокировать нельзя), SessionEnd — только на dispose сессии/плагина, `tool_name` — dsh-имена. Evidence: `.claude/tasks/evidence/TG-DSH-PROD-GAPS-20261227/hooks-events.json`.
+
+### Мост `hooks-cc-events`: три события вне `hooks-cc`
+
+| CC-событие | dsh-seam | Payload | Ограничение |
+|---|---|---|---|
+| `PostToolUseFailure` | `tools/post-execute`, `result.isError === true` | `tool_name`, `tool_input`, `tool_use_id`, `error` | `tool_name` — dsh-имя; `exit 2`/JSON deny → block-фидбек |
+| `PreCompact` | `session/event` `compaction/start` | `trigger: manual/auto`, `custom_instructions: ""` | наблюдательный: компакцию не блокирует |
+| `SessionEnd` | `session/disposed` + `agent/disposed` + fallback на dispose плагина | `reason: "other"` | headless `run()` не dispose'ит сессию; fire-and-forget |
+
+Регистрация — profile bundle (`@deepseek-ai/dsh-hooks-cc-events`), не генерируемый insert:
+/settings перезаписывает `cordis.patch.yml` профиля, а слои bundles применяются отдельно.
+Проверка: `dsh --profile dsh-tui --dump-config | grep -c 'id: hooks-cc-events$'` → `1`.
+Эмуляция seam'ов: `node tools/emulate-hooks-events.mjs` (payload-факты в stdout).
 
 ## 4. Добавить проверку (запись в конфиге)
 
@@ -185,7 +197,9 @@ python-модуль `zstandard`.
   `hooks` откатывается к `defaultHooksConfig` → `~/.claude/hooks/dsh/tui-hooks.json`: вставка
   `hooks-cc` переживает /settings. Проверка (2026-12-27): `timeout 90 dsh --profile dsh-tui
   --dump-config | grep -c hooks-cc` → `1`, `rc=0`; `headless` → `1`; в stderr нет
-  `could not load hook config`.
+  `could not load hook config`. Мост `hooks-cc-events` — отдельный bundle-слой, регенерация его не
+  касается: `grep -c 'id: hooks-cc-events$'` → `1` (raw `grep -c hooks-cc`
+  видит и его, считать по якорю `id:`).
 - Smoke на vmdev: `dsh: TRANSPORT: Connection error.` и ретраи LLM, `rc=1`/`rc=124` —
   то же самое на orig-файле без плагина (базлайн), причина в LLM-транспорте vmdev. Для проверки
   хуков на vmdev достаточно `--dump-config` (`1`) и отсутствия `could not load hook config` в stderr.

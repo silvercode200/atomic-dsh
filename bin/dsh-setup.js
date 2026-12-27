@@ -1019,9 +1019,17 @@ function backupDshSettingsIfReal(p) {
 
 /**
  * Bundles a fresh dsh-tui profile mounts: the harness base layer + the
- * patched TUI bundle. Both resolve from the dsh installation (dist/node_modules).
+ * patched TUI bundle + the lazy MCP plugin + the CC hook-events bridge
+ * (PostToolUseFailure/PreCompact/SessionEnd). All resolve through
+ * healProfileBundleLinks (see below), either from the dsh installation or
+ * from the shared profiles/node_modules fallback.
  */
-const DSH_TUI_PROFILE_BUNDLES = ['@deepseek-ai/dsh-base', '@deepseek-harness-tui/dsh-tui'];
+const DSH_TUI_PROFILE_BUNDLES = [
+  '@deepseek-ai/dsh-base',
+  '@deepseek-harness-tui/dsh-tui',
+  '@yilinxiao/dsh-mcp-lazy',
+  '@deepseek-ai/dsh-hooks-cc-events',
+];
 
 /**
  * Create the profile manifest the harness requires (`dsh --profile dsh-tui`
@@ -1047,6 +1055,159 @@ function ensureProfileManifest(profileDir) {
     fs.writeFileSync(workspacePath, 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n');
   }
   return true;
+}
+
+/**
+ * Bare-name packages the dsh-tui profile mounts that are outside the
+ * `@deepseek-ai/dsh` dependency closure (upstream's boot heal,
+ * healProfilesModuleFallback, only links that closure). Without them a fresh
+ * install boots into "cannot resolve profile bundle" / bare-name import
+ * errors.
+ *
+ *  - `dsh-tui` lives in dist/node_modules as a sibling of the harness →
+ *    a plain link into the install tree.
+ *  - `mcp-lazy` ships as <app>/plugins/mcp-lazy and must be a REAL copy under
+ *    `<profile>/spot/mcp-lazy` (the live pnpm layout): the plugin's
+ *    schemaDelivery walks up from its own realpath to the nearest
+ *    cordis.patch.yml, and a symlink into dist resolves to a realpath with no
+ *    profile ancestor. The copy gets a node_modules link into dist so its
+ *    dependencies resolve without a second install.
+ *  - `hooks-cc-events` ships as <app>/plugins/hooks-cc-events and follows the
+ *    same real-copy pattern (profile/spot + dependency link); a plain link
+ *    into the install tree would leave `@deepseek-ai/dsh-hook-protocol`
+ *    unresolvable on a fresh profile.
+ */
+const PROFILE_BUNDLE_SOURCES = [
+  { kind: 'link', source: ['dist', 'node_modules', '@deepseek-harness-tui', 'dsh-tui'] },
+  { kind: 'profile-copy', source: ['plugins', 'mcp-lazy'], spotName: 'mcp-lazy' },
+  { kind: 'profile-copy', source: ['plugins', 'hooks-cc-events'], spotName: 'hooks-cc-events' },
+];
+
+/** Skipped when copying a plugin into the profile (deps come via a link). */
+const PLUGIN_COPY_SKIP = new Set(['node_modules', 'test']);
+
+/**
+ * Parsed package.json of `dir`, or null when absent/unparsable.
+ * @param {string} dir
+ * @returns {{name?: string, version?: string} | null}
+ */
+function readPackageJson(dir) {
+  const manifestPath = path.join(dir, 'package.json');
+  try {
+    return JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Point `dest` at `target` (absolute, real path). Idempotent: an existing
+ * valid symlink, directory or file is left untouched; only a dangling symlink
+ * (moved installation) is re-pointed.
+ * @param {string} dest
+ * @param {string} target
+ * @returns {boolean} true when the link was created on this run
+ */
+function ensureProfileLink(dest, target) {
+  let existing = null;
+  try {
+    existing = fs.lstatSync(dest);
+  } catch {
+    existing = null;
+  }
+  if (existing) {
+    if (!existing.isSymbolicLink()) return false; // real dir/file — never overwrite
+    let current = null;
+    try {
+      current = fs.realpathSync(dest);
+    } catch {
+      current = null; // dangling symlink — safe to re-point below
+    }
+    if (current === target) return false; // already correct
+    if (current !== null) return false; // valid link elsewhere — leave it
+    fs.unlinkSync(dest);
+  }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.symlinkSync(target, dest, process.platform === 'win32' ? 'junction' : 'dir');
+  return true;
+}
+
+/**
+ * Copy the out-of-tree plugin into `<profile>/spot/<spotName>` (real copy,
+ * see PROFILE_BUNDLE_SOURCES); refreshed when the packaged version changes.
+ * @param {string} appRoot
+ * @param {string} profileDir
+ * @param {{source: string[], spotName: string}} entry
+ * @param {{version?: string}} sourcePkg
+ * @returns {boolean} true when the copy was (re)written
+ */
+function installProfilePlugin(appRoot, profileDir, entry, sourcePkg) {
+  const dest = path.join(profileDir, 'spot', entry.spotName);
+  const installed = readPackageJson(dest);
+  if (installed && installed.version === sourcePkg.version) return false;
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  fs.cpSync(path.join(appRoot, ...entry.source), dest, {
+    recursive: true,
+    filter: (src) => !PLUGIN_COPY_SKIP.has(path.basename(src)),
+  });
+  return true;
+}
+
+/**
+ * Link `<pluginDir>/node_modules` at the install tree so plugin imports
+ * (schemastery, @modelcontextprotocol/sdk, zod) resolve. No-op when the
+ * install carries no dist/node_modules.
+ * @param {string} pluginDir
+ * @param {string} distModules
+ * @returns {boolean} true when the link was created
+ */
+function ensurePluginDependencyLink(pluginDir, distModules) {
+  if (!fs.existsSync(distModules)) return false;
+  return ensureProfileLink(path.join(pluginDir, 'node_modules'), fs.realpathSync(distModules));
+}
+
+/**
+ * Heal the profile-layer bare-name packages: install the plugin copy, then
+ * expose every source under `$DSH_HOME/profiles/node_modules/<package name>`.
+ * Link names come from each source package.json — versions never hardcoded.
+ * @param {{appRoot?: string, dshHome?: string, profileDir?: string}} [opts] — overrides for tests
+ * @returns {string[]} package names linked on this run (empty when steady state)
+ */
+function healProfileBundleLinks(opts = {}) {
+  const appRoot = opts.appRoot ?? path.resolve(__dirname, '..');
+  const dshHome = opts.dshHome ?? DSH_DIR;
+  const profileDir = opts.profileDir ?? path.join(dshHome, 'profiles', 'dsh-tui');
+  const modulesDir = path.join(dshHome, 'profiles', 'node_modules');
+  const distModules = path.join(appRoot, 'dist', 'node_modules');
+  const linked = [];
+
+  for (const entry of PROFILE_BUNDLE_SOURCES) {
+    const srcDir = path.join(appRoot, ...entry.source);
+    const sourcePkg = readPackageJson(srcDir);
+    if (!sourcePkg?.name) continue; // source absent (dev tree without build)
+    let target = fs.realpathSync(srcDir);
+    if (entry.kind === 'profile-copy') {
+      installProfilePlugin(appRoot, profileDir, entry, sourcePkg);
+      target = path.join(profileDir, 'spot', entry.spotName);
+      ensurePluginDependencyLink(target, distModules);
+    }
+    if (ensureProfileLink(path.join(modulesDir, sourcePkg.name), target)) {
+      linked.push(sourcePkg.name);
+    }
+  }
+
+  // hooks-cc-events imports @deepseek-ai/dsh-hook-protocol at runtime. Its
+  // node_modules link covers the copy, but the shared fallback tree also
+  // carries the protocol package so any profile-layer consumer resolves it
+  // without depending on the harness closure (idempotent link when present).
+  const protocolDir = path.join(distModules, '@deepseek-ai', 'dsh-hook-protocol');
+  if (fs.existsSync(path.join(protocolDir, 'package.json'))) {
+    if (ensureProfileLink(path.join(modulesDir, '@deepseek-ai', 'dsh-hook-protocol'), fs.realpathSync(protocolDir))) {
+      linked.push('@deepseek-ai/dsh-hook-protocol');
+    }
+  }
+  return linked;
 }
 
 /**
@@ -1121,6 +1282,10 @@ function writeSettings(answers) {
   const profileDir = path.join(DSH_DIR, 'profiles', 'dsh-tui');
   fs.mkdirSync(profileDir, { recursive: true });
   const manifestCreated = ensureProfileManifest(profileDir);
+  // Profile-layer bare-name fallback: dsh-tui (dist) + mcp-lazy (plugins/) are
+  // outside the @deepseek-ai/dsh dependency closure, so upstream's boot heal
+  // never links them — see healProfileBundleLinks.
+  const linkedBundles = healProfileBundleLinks({ appRoot: path.resolve(__dirname, '..'), dshHome: DSH_DIR });
   const cordisPatchPath = path.join(profileDir, 'cordis.patch.yml');
   fs.writeFileSync(cordisPatchPath, buildCordisPatch(answers));
 
@@ -1141,6 +1306,9 @@ function writeSettings(answers) {
   console.log(`  cordis:      ${cordisPatchPath}`);
   if (manifestCreated) {
     console.log(`  profile:     ${path.join(profileDir, 'package.json')} (created)`);
+  }
+  if (linkedBundles.length) {
+    console.log(`  bundles:     linked ${linkedBundles.join(', ')} into ${path.join(DSH_DIR, 'profiles', 'node_modules')}`);
   }
   console.log(`  lazy-config: ${lazyConfigPath}`);
   if (themesCopied > 0) {
@@ -1189,8 +1357,10 @@ export {
   buildCordisPatch,
   buildLazyConfig,
   collectServerSpecs,
+  healProfileBundleLinks,
   KNOWN_MCP_DEFAULTS,
   DEFAULT_LAZY_SERVERS,
   resolveServerCommand,
   mcpStderrWrapperPath,
+  DSH_TUI_PROFILE_BUNDLES,
 };

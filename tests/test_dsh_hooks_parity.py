@@ -22,13 +22,12 @@ import cc_bridge_mapping as mapmod  # noqa: E402
 import cc_bridge_state as statemod  # noqa: E402
 import cc_bridge_transcript as tmod  # noqa: E402
 
-SUPPORTED_EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
-                    "Stop", "SubagentStart", "SubagentStop"}
+SUPPORTED_EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop",
+                    "SubagentStart", "SubagentStop", "PostToolUseFailure", "PreCompact", "SessionEnd"}
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from dsh_hooks_testlib import (  # noqa: E402
     LITERAL_RE, NATIVE, REQUIRED, matches_matcher, run_cli, sample_events, write_events,
 )
-
 
 def test_tool_name_and_input_mapping():
     exp = {"bash": "Bash", "write": "Write", "edit": "Edit", "read": "Read",
@@ -221,7 +220,7 @@ def test_tui_hooks_json_structure_and_matchers():
             matcher = group.get("matcher")
             if matcher is not None:
                 assert isinstance(matcher, str) and matcher and matcher == matcher.lower()
-                if not LITERAL_RE.match(matcher):
+                if not LITERAL_RE.match(matcher) and matcher not in ("", "*"):
                     re.compile(matcher)
             for hook in group["hooks"]:
                 assert hook.get("type") == "command"
@@ -235,6 +234,8 @@ def test_tui_hooks_json_structure_and_matchers():
     assert sum(counts.values()) >= 50
     for ev in ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SubagentStop"):
         assert counts.get(ev, 0) >= 3, ev
+    for ev, minimum in {"PostToolUseFailure": 2, "PreCompact": 1, "SessionEnd": 2}.items():
+        assert counts.get(ev, 0) >= minimum, (ev, counts.get(ev, 0))
     pre = data["PreToolUse"]
     assert any(g.get("matcher") == "bash" for g in pre)
     assert not matches_matcher("bash", "Bash")  # matcher'ы только DSH-lowercase
@@ -294,5 +295,6 @@ def test_deliverables_and_compile():
         py_compile.compile(str(BRIDGE_DIR / name), doraise=True)
     doc = DOCS_FILE.read_text(encoding="utf-8")
     for needle in ("cc_bridge.py", "MAX_STOP_BLOCKS", "workspace-write",
-                   "12-hooks-full-access", "PostToolUseFailure", "last_assistant_message"):
+                   "12-hooks-full-access", "PostToolUseFailure", "last_assistant_message",
+                   "hooks-cc-events", "SessionEnd", "PreCompact"):
         assert needle in doc, needle

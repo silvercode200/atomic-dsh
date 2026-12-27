@@ -1,9 +1,10 @@
 """Fresh-install behavior of bin/dsh-setup.js.
 
-Covers the two defects that blocked a fresh `dsh-setup --defaults` → `dsh`
-boot: the ESM entrypoint guard failing through the npm bin symlink, and the
-missing `profiles/dsh-tui/package.json` manifest that makes
-`dsh --profile dsh-tui --dump-config` fail with "profile does not exist".
+Covers the fresh `dsh-setup --defaults` → `dsh` boot path: the ESM entrypoint
+guard through the npm bin symlink, the `profiles/dsh-tui/package.json`
+manifest, the cordis-family pins in the build script, the profile-layer
+bare-name links (`dsh-tui`, `mcp-lazy`, `hooks-cc-events`), and the
+`--expose-internals` re-exec in bin/dsh-bin.js.
 """
 from __future__ import annotations
 
@@ -17,6 +18,26 @@ import pytest
 
 REPO_DIR = Path(__file__).resolve().parents[1]
 SETUP_JS = REPO_DIR / "bin" / "dsh-setup.js"
+BUILD_SH = REPO_DIR / "scripts" / "build-package.sh"
+BIN_SHIM = REPO_DIR / "bin" / "dsh-bin.js"
+
+#: Live-proven cordis family the build must pin (see CORDIS_PINS in build-package.sh).
+CORDIS_PINS = {
+    "@deepseek-ai/cordis": "4.0.1",
+    "@deepseek-ai/cordis-plugin-loader": "1.0.2",
+    "@deepseek-ai/cordis-plugin-hmr": "1.0.16",
+    "@deepseek-ai/cordis-plugin-include": "1.0.6",
+    "@deepseek-ai/cordis-plugin-timer": "1.1.3",
+}
+
+PROFILE_BUNDLES = [
+    "@deepseek-ai/dsh-base",
+    "@deepseek-harness-tui/dsh-tui",
+    "@yilinxiao/dsh-mcp-lazy",
+    "@deepseek-ai/dsh-hooks-cc-events",
+]
+
+#: Call healProfileBundleLinks against a fake app root (no wizard side effects).
 
 
 def _node() -> str:
@@ -136,3 +157,39 @@ def test_importing_setup_does_not_run_wizard(tmp_path: Path):
     assert proc.returncode == 0, proc.stderr[-1000:]
     assert proc.stdout.strip() == "imported"
     assert not (home / ".dsh").exists()
+
+
+def test_build_script_pins_cordis_family():
+    """The build must pin the live-proven cordis family with exact versions.
+
+    Ranges (^/~) let npm resolve loader/hmr 1.3+, whose peers escalate the
+    whole tree to cordis 4.3.0 — a tree the TUI profile was never validated on.
+    """
+    text = BUILD_SH.read_text(encoding="utf-8")
+    for name, version in CORDIS_PINS.items():
+        assert f'"{name}:{version}"' in text, f"missing exact pin {name}@{version}"
+        assert f'"{name}": "^{version[0]}' not in text, f"range pin left for {name}"
+        assert f'"{name}": "~{version[0]}' not in text, f"range pin left for {name}"
+    assert "verify_cordis_pins" in text, "build does not verify installed versions"
+
+
+def test_fresh_manifest_lists_all_bundle_packages(tmp_path: Path):
+    """A fresh profile manifest names every bundle the boot resolves by name."""
+    home = tmp_path / "home"
+    home.mkdir()
+
+    proc = _run_setup(SETUP_JS, home)
+
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    manifest = json.loads(
+        (home / ".dsh" / "profiles" / "dsh-tui" / "package.json").read_text(encoding="utf-8")
+    )
+    assert manifest["dsh"]["profile"]["bundles"] == PROFILE_BUNDLES
+
+
+def test_launcher_reexecs_with_expose_internals():
+    """cordis-plugin-hmr needs the internals hook: the launcher must pass it."""
+    source = BIN_SHIM.read_text(encoding="utf-8")
+    assert "--expose-internals" in source
+    assert "process.execArgv" in source, "guard must key on execArgv"
+    assert "spawnSync" in source, "launcher must re-exec once with the flag"

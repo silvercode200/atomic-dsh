@@ -1,0 +1,10 @@
+# hooks-cc-events — PostToolUseFailure / PreCompact / SessionEnd bridge.
+# Mounted as a profile bundle (dsh.profile.bundles), not as an entry in the
+# profile's own cordis.patch.yml: that file is regenerated from lazy-config.json
+# by /settings, so a hand-written insert there does not survive. Bundle layers
+# are applied separately and survive regeneration.
+- insert:
+    - id: hooks-cc-events
+      name: '@deepseek-ai/dsh-hooks-cc-events'
+      config:
+        configPath: ~/.claude/hooks/dsh/tui-hooks.json

@@ -40,6 +40,40 @@ rm -rf "$BUILD_DIR" "$DIST_DIR" "$PLUGINS_DIR" "$THEMES_DIR"
 echo "== (a) npm install upstream"
 mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
+
+# Cordis runtime pins (live-proven tree). Upstream declares ranges
+# (cordis ^4.0.1, loader ^1.0.2, hmr ^1.0.16, include ^1.0.6, timer ^1.1.3),
+# so npm resolves the NEWEST compatible family — loader/include/timer 1.3-1.4
+# and hmr 1.3 peer-require cordis ~4.3.0, cascading the whole tree to 4.3.0.
+# The live, TUI-validated tree is 4.0.1 + loader 1.0.2 + hmr 1.0.16 +
+# include 1.0.6 + timer 1.1.3. Exact pins (no ^) keep every install on it.
+CORDIS_PINS=(
+  "@deepseek-ai/cordis:4.0.1"
+  "@deepseek-ai/cordis-plugin-loader:1.0.2"
+  "@deepseek-ai/cordis-plugin-hmr:1.0.16"
+  "@deepseek-ai/cordis-plugin-include:1.0.6"
+  "@deepseek-ai/cordis-plugin-timer:1.1.3"
+)
+# Render the pins as JSON dependency lines (single source: CORDIS_PINS above).
+CORDIS_PIN_JSON=""
+for _pin in "${CORDIS_PINS[@]}"; do
+  CORDIS_PIN_JSON+="    \"${_pin%%:*}\": \"${_pin##*:}\","$'\n'
+done
+unset _pin
+
+# Verify an installed node_modules tree against CORDIS_PINS; rc=1 on drift.
+verify_cordis_pins() {
+  local moddir="$1" pin pkg want got rc=0
+  for pin in "${CORDIS_PINS[@]}"; do
+    pkg="${pin%%:*}"
+    want="${pin##*:}"
+    got=$(node -e "console.log(require(process.argv[1]).version)" "$moddir/$pkg/package.json" 2>/dev/null || echo MISSING)
+    echo "  pin: $pkg@$got (want $want)"
+    [ "$got" = "$want" ] || rc=1
+  done
+  return "$rc"
+}
+
 # Minimal package.json for npm install (deps declared so --save works).
 # Peer closure is declared explicitly: --legacy-peer-deps skips peer deps, and
 # the headless/tui runtime needs them at import time (cordis-plugin-group is a
@@ -55,6 +89,7 @@ cat > package.json <<EOF
     "@deepseek-ai/dsh": "${DSH_VERSION}",
     "@deepseek-harness-tui/dsh-tui": "${TUI_VERSION}",
     "@deepseek-ai/cordis-plugin-group": "1.0.1",
+${CORDIS_PIN_JSON}
     "@deepseek-ai/dsh-hook-protocol": "${DSH_VERSION}",
     "@deepseek-ai/dsh-hooks-claude-code": "${DSH_VERSION}",
     "@deepseek-ai/dsh-anonymous-user-id": "${DSH_VERSION}",
@@ -92,6 +127,13 @@ cd "$REPO_ROOT"
 [ -d "$BUILD_DIR/node_modules/@deepseek-harness-tui/dsh-tui" ] || { echo "FAIL: @deepseek-harness-tui/dsh-tui not installed"; exit 1; }
 echo "  installed: dsh $(grep -m1 '"version"' "$BUILD_DIR/node_modules/@deepseek-ai/dsh/package.json" | sed -E 's/.*"version".*"([^"]+)".*/\1/')"
 echo "  installed: dsh-tui $(grep -m1 '"version"' "$BUILD_DIR/node_modules/@deepseek-harness-tui/dsh-tui/package.json" | sed -E 's/.*"version".*"([^"]+)".*/\1/')"
+
+# Cordis family must match the pinned live-proven versions (see CORDIS_PINS).
+echo "  cordis family:"
+if ! verify_cordis_pins "$REPO_ROOT/$BUILD_DIR/node_modules"; then
+  echo "FAIL: cordis pins not honored in $BUILD_DIR/node_modules"
+  exit 1
+fi
 
 # --- (b) Apply core patches (12 patches on harness sub-packages) ------------
 echo "== (b) apply core patches (12)"
@@ -138,7 +180,7 @@ chmod +x "$DIST_DIR/dsh-bin.js"
 
 # --- (e) Bundle plugins -----------------------------------------------------
 echo "== (e) bundle plugins/"
-mkdir -p "$PLUGINS_DIR/mcp-lazy" "$PLUGINS_DIR/code-lazy" "$PLUGINS_DIR/spot"
+mkdir -p "$PLUGINS_DIR/mcp-lazy" "$PLUGINS_DIR/code-lazy" "$PLUGINS_DIR/spot" "$PLUGINS_DIR/hooks-cc-events"
 
 # mcp-lazy plugin (from dsh-stack/profiles/dsh-tui/spot/mcp-lazy/)
 cp -r dsh-stack/profiles/dsh-tui/spot/mcp-lazy/* "$PLUGINS_DIR/mcp-lazy/" 2>/dev/null || true
@@ -153,6 +195,9 @@ cp dsh-stack/profiles/dsh-tui/spot/plugin.mjs "$PLUGINS_DIR/spot/"
 cp -r dsh-stack/profiles/dsh-tui/spot/lib "$PLUGINS_DIR/spot/"
 cp dsh-stack/profiles/dsh-tui/spot/registry.json dsh-stack/profiles/dsh-tui/spot/hide.json "$PLUGINS_DIR/spot/" 2>/dev/null || true
 
+# hooks-cc-events bridge (PostToolUseFailure/PreCompact/SessionEnd; from dsh-overrides/extras/)
+cp -r dsh-overrides/extras/hooks-cc-events/* "$PLUGINS_DIR/hooks-cc-events/"
+
 # --- (f) Bundle themes ------------------------------------------------------
 echo "== (f) bundle themes/"
 mkdir -p "$THEMES_DIR"
@@ -164,7 +209,15 @@ echo "  themes: $THEME_COUNT files (50 themes + signature.json)"
 echo "== (g) node --check"
 node --check "$DIST_DIR/dsh-bin.js" || { echo "FAIL: dist/dsh-bin.js syntax"; exit 1; }
 node --check "bin/dsh-setup.js" || { echo "FAIL: bin/dsh-setup.js syntax"; exit 1; }
+node --check "$PLUGINS_DIR/hooks-cc-events/lib/index.js" || { echo "FAIL: plugins/hooks-cc-events/lib/index.js syntax"; exit 1; }
 echo "  node --check: OK"
+
+# --- (h) verify bundled cordis family --------------------------------------
+echo "== (h) verify dist cordis pins"
+if ! verify_cordis_pins "$REPO_ROOT/$DIST_DIR/node_modules"; then
+  echo "FAIL: cordis pins not honored in $DIST_DIR/node_modules"
+  exit 1
+fi
 
 # --- Summary ----------------------------------------------------------------
 echo ""
